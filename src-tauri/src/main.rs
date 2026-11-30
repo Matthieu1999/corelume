@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -300,6 +301,9 @@ fn set_window_open(app: &AppHandle, open: bool) {
     }
 }
 
+/// Set while the main window is being built, so a double click does not build two.
+static OPENING: AtomicBool = AtomicBool::new(false);
+
 fn show_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
@@ -307,17 +311,26 @@ fn show_main(app: &AppHandle) {
         let _ = w.set_focus();
         return;
     }
+    if OPENING.swap(true, Ordering::SeqCst) {
+        return;
+    }
     // No window yet, or it was closed and its WebView freed: build one from the config.
     // The window-state plugin puts it back on its last screen, position and size.
-    if let Some(cfg) = app.config().app.windows.first() {
-        if WebviewWindowBuilder::from_config(app, cfg).and_then(|b| b.build()).is_ok() {
-            set_window_open(app, true);
-            if let Some(shared) = app.try_state::<Shared>() {
-                let theme = shared.settings.lock().map(|s| s.theme.clone()).unwrap_or_default();
-                apply_theme(app, &theme);
+    // Built on its own thread, which hands the work to the event loop: built right here, from
+    // the tray or the single-instance message of a second launch, WebView2 hangs the app.
+    let app = app.clone();
+    std::thread::spawn(move || {
+        if let Some(cfg) = app.config().app.windows.first() {
+            if WebviewWindowBuilder::from_config(&app, cfg).and_then(|b| b.build()).is_ok() {
+                set_window_open(&app, true);
+                if let Some(shared) = app.try_state::<Shared>() {
+                    let theme = shared.settings.lock().map(|s| s.theme.clone()).unwrap_or_default();
+                    apply_theme(&app, &theme);
+                }
             }
         }
-    }
+        OPENING.store(false, Ordering::SeqCst);
+    });
 }
 
 /// The title bar follows the chosen theme. "system" lets Windows decide, and the page then
