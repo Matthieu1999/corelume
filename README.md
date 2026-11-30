@@ -72,6 +72,15 @@ over time: with the 5 widgets and the window closed, about 145 MB after a while.
 
 Corelume reads your PC's sensors locally and sends nothing over the network.
 
+## Development
+
+After cloning, turn on the hook that runs `cargo test` before each push and cancels the
+push if a test fails:
+
+```sh
+git config core.hooksPath .githooks
+```
+
 ## License
 
 Corelume is under the [MIT License](LICENSE).
