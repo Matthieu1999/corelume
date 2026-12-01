@@ -24,7 +24,7 @@ on one dashboard, plus small widgets pinned to your desktop.
 
 ## Install
 
-1. Download `Corelume_1.0.0_x64-setup.exe` from the [latest release](../../releases/latest).
+1. Download `Corelume_1.0.1_x64-setup.exe` from the [latest release](../../releases/latest).
 2. Run it and accept the administrator prompt.
 
    The installer is not signed, so Windows SmartScreen may warn you: choose
@@ -71,6 +71,15 @@ keeps shrinking the memory of an app left idle, so Task Manager's figures go dow
 over time: with the 5 widgets and the window closed, about 145 MB after a while.
 
 Corelume reads your PC's sensors locally and sends nothing over the network.
+
+## Development
+
+After cloning, turn on the hook that runs `cargo test` before each push and cancels the
+push if a test fails:
+
+```sh
+git config core.hooksPath .githooks
+```
 
 ## License
 
