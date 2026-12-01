@@ -116,7 +116,7 @@ main { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .grid .cpu, .grid .disks, .grid .net, .span-2 { grid-column: span 2; }
 .detail { align-content: start; }
 /* Wide windows: the header and the pages keep a readable width, centered. Narrower, they fill it. */
-.top, .grid, .detail { width: 100%; max-width: 1240px; margin-inline: auto; }
+.top, .grid, .detail { width: 100%; max-width: 1600px; margin-inline: auto; }
 .rows-2 { grid-row: span 2; }
 .span-all { grid-column: 1 / -1; }
 .detail .chart { flex: none; height: 150px; }
