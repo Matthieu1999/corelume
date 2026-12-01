@@ -115,6 +115,8 @@ main { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .grid .cpu, .grid .disks, .grid .net, .span-2 { grid-column: span 2; }
 .detail { align-content: start; }
+/* Wide windows: the header and the pages keep a readable width, centered. Narrower, they fill it. */
+.top, .grid, .detail { width: 100%; max-width: 1600px; margin-inline: auto; }
 .rows-2 { grid-row: span 2; }
 .span-all { grid-column: 1 / -1; }
 .detail .chart { flex: none; height: 150px; }
@@ -250,7 +252,7 @@ main { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .meter.idle i { background: var(--ink-3); }
 
 /* Settings */
-.settings { display: flex; flex-direction: column; gap: 12px; padding: 0 16px 16px; max-width: 720px; }
+.settings { display: flex; flex-direction: column; gap: 12px; padding: 0 16px 16px; width: 100%; max-width: 720px; margin-inline: auto; }
 .row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-top: 12px; border-top: 1px solid var(--border); }
 .row b { display: block; font-weight: 500; color: var(--ink-1); }
 .row small { display: block; margin-top: 2px; color: var(--ink-3); font-size: 12px; }
