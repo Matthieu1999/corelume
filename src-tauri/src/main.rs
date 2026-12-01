@@ -400,12 +400,15 @@ fn build_widget(app: &AppHandle, id: &str, spot: PhysicalPosition<i32>, scale: f
 }
 
 /// Owned by the desktop window (Progman), a widget comes back up with the desktop on
-/// Win+D ("show desktop") instead of being hidden with every other window. Then it goes to
-/// the bottom of the window stack: a new window starts on top, and always-on-bottom only
-/// applies on the next move.
+/// Win+D ("show desktop") instead of being hidden with every other window. As a tool
+/// window it never gets a taskbar button: skip_taskbar only hides the button until Explorer
+/// restarts, and an elevated Corelume never hears that it did (Windows blocks Explorer's
+/// TaskbarCreated message to it). Then it goes to the bottom of the window stack: a new
+/// window starts on top, and always-on-bottom only applies on the next move.
 fn pin_to_desktop(window: &WebviewWindow) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, GWLP_HWNDPARENT, HWND_BOTTOM, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowLongPtrW, SetWindowPos,
+        FindWindowW, GWL_EXSTYLE, GWLP_HWNDPARENT, GetWindowLongPtrW, HWND_BOTTOM, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOSIZE, SetWindowLongPtrW, SetWindowPos, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
     };
     let Ok(hwnd) = window.hwnd() else { return };
     let class: Vec<u16> = "Progman".encode_utf16().chain([0]).collect();
@@ -414,7 +417,10 @@ fn pin_to_desktop(window: &WebviewWindow) {
         if !progman.is_null() {
             SetWindowLongPtrW(hwnd.0, GWLP_HWNDPARENT, progman as isize);
         }
-        SetWindowPos(hwnd.0, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        // tao sets WS_EX_APPWINDOW, which would win over WS_EX_TOOLWINDOW.
+        let style = GetWindowLongPtrW(hwnd.0, GWL_EXSTYLE);
+        SetWindowLongPtrW(hwnd.0, GWL_EXSTYLE, (style | WS_EX_TOOLWINDOW as isize) & !(WS_EX_APPWINDOW as isize));
+        SetWindowPos(hwnd.0, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     }
 }
 
