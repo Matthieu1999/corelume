@@ -16,7 +16,7 @@ use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, RunEvent, State, Theme, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent, Wry,
 };
 use tauri_plugin_window_state::StateFlags;
-use win::tasks;
+use win::{tasks, update};
 
 /// 2 minutes at 1 Hz, kept while the window is closed so reopening shows it at once.
 const HISTORY: usize = 120;
@@ -244,6 +244,21 @@ fn set_autostart(app: AppHandle, enabled: bool) -> Autostart {
     let state = get_autostart();
     let _ = app.state::<TrayAutostart>().0.set_checked(state.enabled);
     state
+}
+
+/// The newer version on GitHub, or None when this one is the latest.
+#[tauri::command]
+async fn check_update() -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(update::latest).await.map_err(|e| e.to_string())?
+}
+
+/// Starts the latest installer, then quits so the installer can replace Corelume. What runs is
+/// asked from GitHub again here, never taken from the page.
+#[tauri::command]
+async fn install_update(app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(update::install_latest).await.map_err(|e| e.to_string())??;
+    app.exit(0);
+    Ok(())
 }
 
 fn toggle_autostart(enabled: bool) {
@@ -511,6 +526,8 @@ fn main() {
             set_settings,
             get_autostart,
             set_autostart,
+            check_update,
+            install_update,
             list_screens
         ])
         .on_window_event(|window, event| {

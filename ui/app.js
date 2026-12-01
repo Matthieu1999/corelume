@@ -584,6 +584,31 @@ async function setupAutostart() {
   box.addEventListener('change', async () => sync(await invoke('set_autostart', { enabled: box.checked })));
 }
 
+// One button: check first, then download and install what the check found.
+function setupUpdates() {
+  const button = $('update-button');
+  let found = null;
+  button.addEventListener('click', async () => {
+    button.disabled = true;
+    try {
+      if (found) {
+        text('update-note', `Downloading version ${found}…`);
+        await invoke('install_update'); // Corelume quits once the installer starts.
+      } else {
+        text('update-note', 'Asking GitHub…');
+        found = await invoke('check_update');
+        text('update-note', found ? `Version ${found} is out. Corelume closes while its installer runs.` : 'You have the latest version.');
+        if (found) button.textContent = 'Download and install';
+      }
+    } catch (e) {
+      text('update-note', (found ? 'Update failed: ' : 'Update check failed: ') + e);
+      found = null;
+      button.textContent = 'Check for updates';
+    }
+    button.disabled = false;
+  });
+}
+
 // ---------- demo source, same shapes as the Rust Info and Sample ----------
 
 function demoSource() {
@@ -671,6 +696,7 @@ async function boot() {
     await tauri.event.listen('settings', e => applySettings(e.payload));
     await tauri.event.listen('navigate', e => { location.hash = e.payload; });
     setupAutostart();
+    setupUpdates();
     const history = await invoke('get_history');
     history.forEach(s => record(s, info));
     if (history.length) { last = history.at(-1); render(last); }
