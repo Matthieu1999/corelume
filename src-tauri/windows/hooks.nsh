@@ -15,9 +15,12 @@
   ; Elevated start at logon and from the Start menu, without UAC prompts afterwards.
   ExecWait '"$INSTDIR\corelume.exe" --install-tasks' $1
   DetailPrint "Scheduled tasks exit code: $1"
+  ; Setups saved by Corelume's "Download and install". The one running now stays until the next.
+  Delete "$INSTDIR\corelume-update-*.exe"
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
   ; PawnIO stays: other tools may use it.
   ExecWait '"$INSTDIR\corelume.exe" --remove-tasks'
+  Delete "$INSTDIR\corelume-update-*.exe"
 !macroend

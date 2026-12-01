@@ -552,7 +552,7 @@ dependencies = [
 
 [[package]]
 name = "corelume"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "nvml-wrapper",
  "serde",

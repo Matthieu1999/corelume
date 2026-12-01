@@ -24,7 +24,7 @@ on one dashboard, plus small widgets pinned to your desktop.
 
 ## Install
 
-1. Download `Corelume_1.0.2_x64-setup.exe` from the [latest release](../../releases/latest).
+1. Download `Corelume_1.0.3_x64-setup.exe` from the [latest release](../../releases/latest).
 2. Run it and accept the administrator prompt.
 
    The installer is not signed, so Windows SmartScreen may warn you: choose
@@ -43,10 +43,16 @@ there and choose **Quit Corelume**.
 
 ## Update
 
+In Corelume, open **Settings** and choose **Check for updates**, under **About**. When a
+newer version is out, **Download and install** downloads its setup from GitHub, checks it
+against the checksum GitHub publishes, and starts it. Corelume closes while it runs.
+
+Or by hand:
+
 1. Quit Corelume: right-click its icon next to the clock, then **Quit Corelume**.
 2. Download the new setup from the [latest release](../../releases/latest) and run it.
 
-It replaces the old version and keeps your settings.
+Either way, it replaces the old version and keeps your settings.
 
 ## Resource use
 
@@ -70,7 +76,8 @@ Each figure is an average over 30 seconds, taken 20 seconds after the change. Wi
 keeps shrinking the memory of an app left idle, so Task Manager's figures go down further
 over time: with the 5 widgets and the window closed, about 145 MB after a while.
 
-Corelume reads your PC's sensors locally and sends nothing over the network.
+Corelume reads your PC's sensors locally and sends nothing over the network. It goes online
+only when you click **Check for updates**, to ask GitHub for the latest release and download it.
 
 ## Development
 
