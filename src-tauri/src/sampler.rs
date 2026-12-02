@@ -45,6 +45,10 @@ pub struct Sample {
     pub cpu_pl1: Option<f32>,
     pub cpu_pl2: Option<f32>,
     pub cpu_limit: Option<&'static str>,
+    /// Hard page reads per second, and the page file's use and peak use in %.
+    pub paging: Option<f32>,
+    pub page_file_pct: Option<f32>,
+    pub page_file_peak_pct: Option<f32>,
     pub ram_used: u64,
     pub ram_commit: Option<u64>,
     pub ram_commit_limit: Option<u64>,
@@ -91,7 +95,7 @@ pub struct Detail {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub programs: Option<Vec<Proc>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub top_ram: Option<Vec<Proc>>,
+    pub memory_programs: Option<Vec<Proc>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub modules: Option<Vec<memory::Module>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -128,10 +132,6 @@ pub struct Proc {
     pub ram: u64,
 }
 
-/// Rows in the largest-programs list (Memory page). The CPU page gets every program, busiest
-/// first, so its table can sort on any column and find any program by name.
-const TOP_RAM: usize = 15;
-
 pub struct Sampler {
     sys: System,
     disks: Option<Disks>,
@@ -146,6 +146,7 @@ pub struct Sampler {
     modules: Option<Vec<memory::Module>>,
     /// Opened the first time the Memory page is shown.
     mem_counters: Option<memory::Counters>,
+    paging: Option<memory::Paging>,
     /// Opened the first time the Graphics page is shown.
     gpu_use: Option<gpu_use::GpuUse>,
 }
@@ -193,6 +194,7 @@ impl Sampler {
             net_tx: 0,
             modules: None,
             mem_counters: None,
+            paging: memory::Paging::new(),
             gpu_use: None,
         };
         Ok((sampler, info))
@@ -258,16 +260,17 @@ impl Sampler {
                 }
                 let total = self.sys.total_memory();
                 let read = self.mem_counters.as_mut().and_then(|c| c.read(total));
-                let top_ram = read.as_ref().map(|(_, sets)| {
+                // Every program, largest first, so the table can sort, filter and follow growth.
+                let memory_programs = read.as_ref().map(|(_, sets)| {
                     let procs = sets
                         .iter()
                         .filter(|(name, _)| name.as_str() != "Memory Compression")
                         .map(|(name, &(ram, count))| Proc { name: name.clone(), count, cpu: 0.0, ram })
                         .collect();
-                    top(procs, TOP_RAM, |p| p.ram as f32)
+                    top(procs, usize::MAX, |p| p.ram as f32)
                 });
                 Some(Detail {
-                    top_ram,
+                    memory_programs,
                     memory: read.map(|(b, _)| b),
                     modules: Some(self.modules.get_or_insert_with(memory::modules).clone()),
                     ..Detail::default()
@@ -286,6 +289,7 @@ impl Sampler {
 
         let r = self.readings.as_ref().and_then(|t| t.lock().ok().map(|t| t.clone())).unwrap_or_default();
         let commit = memory::commit_and_cache();
+        let (paging, page_file_pct, page_file_peak_pct) = self.paging.as_mut().map_or((None, None, None), memory::Paging::read);
         Sample {
             cpu: self.sys.global_cpu_usage(),
             threads: self.sys.cpus().iter().map(|c| c.usage()).collect(),
@@ -298,6 +302,9 @@ impl Sampler {
             cpu_pl1: r.pl1,
             cpu_pl2: r.pl2,
             cpu_limit: r.limit,
+            paging,
+            page_file_pct,
+            page_file_peak_pct,
             ram_used: self.sys.used_memory(),
             ram_commit: commit.map(|c| c.0),
             ram_commit_limit: commit.map(|c| c.1),
@@ -426,7 +433,10 @@ mod tests {
         let detail = s.detail.unwrap();
         println!("modules {:?}", detail.modules);
         println!("breakdown {:?}", detail.memory);
-        println!("top ram {:?}", detail.top_ram.unwrap().iter().map(|p| (&p.name, p.count, p.ram >> 20)).collect::<Vec<_>>());
+        let mp = detail.memory_programs.unwrap();
+        println!("{} memory programs, largest {:?}", mp.len(), mp.iter().take(5).map(|p| (&p.name, p.count, p.ram >> 20)).collect::<Vec<_>>());
+        println!("paging {:?} reads/s, page file {:?} % (peak {:?} %)", s.paging, s.page_file_pct, s.page_file_peak_pct);
+        println!("modules {:?}", detail.modules.as_ref().map(|m| m.iter().map(|m| (&m.slot, &m.bank, m.speed, m.configured)).collect::<Vec<_>>()));
         println!("max turbo P {:?} E {:?} MHz, base {:?} MHz", info.cpu_max_mhz, info.cpu_e_max_mhz, info.cpu_base_mhz);
         let programs = sampler.tick("cpu").detail.unwrap().programs.unwrap();
         println!("{} programs, busiest {:?}", programs.len(), programs.iter().take(5).map(|p| (&p.name, p.count, p.cpu, p.ram >> 20)).collect::<Vec<_>>());

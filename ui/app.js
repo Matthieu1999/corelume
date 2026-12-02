@@ -15,11 +15,6 @@ let page = 'overview';
 const FMT = {
   pct,
   rate: v => rate(v).join(' '),
-  gib: v => gib(v, v >= 10 * GIB ? 0 : 1) + ' GB',
-};
-const autoMax = key => () => niceMax(Math.max(1, ...line(key)));
-const MAX = {
-  commit: () => last?.ram_commit_limit || autoMax('commit')(),
 };
 
 function bindCharts(root) {
@@ -30,7 +25,7 @@ function bindCharts(root) {
     const key = canvas.dataset.series;
     // Auto scales start at a readable size, so an idle line never gets ticks like "1 B/s, 1 B/s".
     const floor = { rate: 1000 }[canvas.dataset.fmt] ?? 1;
-    const max = m == null ? 100 : m === 'auto' ? () => niceMax(Math.max(floor, ...line(key))) : MAX[m] ?? Number(m);
+    const max = m == null ? 100 : m === 'auto' ? () => niceMax(Math.max(floor, ...line(key))) : Number(m);
     chart(canvas, key, { max, fmt: FMT[canvas.dataset.fmt] ?? pct });
   }
 }
@@ -46,26 +41,6 @@ function notes(cls, message) {
 
 function specs(id, rows) {
   $(id).replaceChildren(...rows.filter(([, v]) => v != null && v !== '').flatMap(([k, v]) => [el('dt', null, k), el('dd', null, v)]));
-}
-
-// Table rows; a cell is text or a node. numLast right-aligns the last column (a value).
-function rows(id, items, cells, numLast = false) {
-  $(id).replaceChildren(...items.map(item => {
-    const tr = el('tr');
-    const list = cells(item);
-    list.forEach((c, i) => {
-      const td = el('td', numLast && i === list.length - 1 ? 'num' : null);
-      td.append(c);
-      tr.append(td);
-    });
-    return tr;
-  }));
-}
-
-function procCell(p) {
-  const span = el('span', null, p.name.replace(/\.exe$/i, ''));
-  if (p.count > 1) span.append(el('small', null, ' ×' + p.count));
-  return span;
 }
 
 function setTemp(id, value, limits) {
@@ -116,7 +91,6 @@ function setup(i) {
   text('gpu-sub', (i.gpu_name || '').replace(/^NVIDIA (GeForce )?/, ''));
   setAll('.gpu-name', i.gpu_name || 'Graphics');
   text('mem-sub', ram);
-  text('p-mem-sub', ram + ' installed');
   text('vram-total', i.vram_total ? Math.round(i.vram_total / GIB) : '–');
   $('vram-meter').setAttribute('aria-valuemax', i.vram_total ? (i.vram_total / GIB).toFixed(1) : 0);
   notes('cpu-note', i.temp_error);
@@ -127,6 +101,7 @@ function setup(i) {
   buildCores(i.cores);
   buildCpuPage(i.cores);
   buildGpuPage();
+  buildMemPage();
   specs('about', [['Version', i.version], ['Running as administrator', i.elevated ? 'Yes' : 'No'],
     ['CPU temperatures and power', i.temp_error || 'Available'], ['Graphics', i.gpu_error || 'NVIDIA, through the driver (NVML)']]);
 }
@@ -206,6 +181,7 @@ function recordAll(s) {
   record(s, info);
   recordCpu(s);
   recordGpu(s);
+  recordMem(s);
 }
 
 // A reading card, shared by the Processor and Graphics pages.
@@ -217,10 +193,10 @@ function kpiCard(root, label) {
   const v = el('b', null, '–'), unit = el('i');
   const value = el('div', 'value');
   value.append(v, unit);
-  const zone = el('span', 'zone'), fill = el('span', 'fill'), tick = el('span', 'tick');
+  const zone = el('span', 'zone'), fill = el('span', 'fill'), extra = el('span', 'extra'), tick = el('span', 'tick');
   const gauge = el('div', 'gauge');
   gauge.setAttribute('aria-hidden', 'true');
-  gauge.append(zone, fill, tick);
+  gauge.append(zone, fill, extra, tick);
   const lo = el('span'), tickLabel = el('span', 'tick-label'), hi = el('span');
   const scale = el('div', 'gauge-scale');
   scale.append(lo, tickLabel, hi);
@@ -231,7 +207,7 @@ function kpiCard(root, label) {
   card.setAttribute('aria-label', label);
   card.append(head, value, gauge, scale, note, spark, mm);
   root.append(card);
-  return { sub, state, v, unit, zone, fill, tick, scale, lo, tickLabel, hi, note, mm, spark };
+  return { sub, state, v, unit, zone, fill, extra, tick, scale, lo, tickLabel, hi, note, mm, spark };
 }
 
 function buildCpuPage(cores) {
@@ -330,6 +306,11 @@ function setKpi(k, d) {
   }
   k.fill.className = 'fill' + (d.state ? ' ' + d.state[0] : '');
   k.fill.style.width = Math.max(0, Math.min(100, d.pct || 0)).toFixed(1) + '%';
+  k.extra.hidden = !d.extra;
+  if (d.extra) {
+    k.extra.style.left = Math.max(0, Math.min(100, d.pct || 0)).toFixed(1) + '%';
+    k.extra.style.width = Math.max(0, Math.min(100, d.extra)).toFixed(1) + '%';
+  }
   k.zone.hidden = !d.zone;
   if (d.zone) {
     k.zone.style.left = d.zone[0].toFixed(1) + '%';
@@ -876,73 +857,276 @@ function renderGpu(s) {
   ].filter(([, v]) => v).map(([k, v]) => pair(k, v)));
 }
 
-// The breakdown's rows: [key, label, explanation], with group headers in between.
-// Explanations given as functions see the breakdown, for numbers inside the text.
-const memSize = b => (b >= GIB / 10 ? gib(b) + ' GB' : Math.round(b / 2 ** 20) + ' MB');
-const USAGE = [
-  { group: 'In use', keys: ['programs', 'compressed', 'kernel', 'other', 'modified'] },
-  { key: 'programs', label: 'Programs', text: 'Private memory of the running programs, listed next to this.' },
-  { key: 'compressed', label: 'Compressed memory',
-    text: 'Program memory Windows compressed instead of writing it to disk. Held by the Memory Compression process, which Task Manager does not list.' },
-  { key: 'kernel', label: 'Windows kernel and drivers',
-    text: b => `Kernel pools (${memSize(b.nonpaged)} that never leaves RAM, ${memSize(b.paged)} that can), kernel and driver code, system file cache.` },
-  { key: 'other', label: 'Shared files and other system memory',
-    text: 'Files and DLLs shared by programs, counted once, plus page tables and memory locked by drivers.' },
-  { key: 'modified', label: 'Waiting to be written to disk', text: 'Changed data Windows saves to disk before reusing that memory.' },
-  { group: 'Available', keys: ['standby', 'free'] },
-  { key: 'standby', label: 'File cache', text: 'Recently used files kept in memory to open them faster, handed to programs as soon as they need it.', idle: true },
-  { key: 'free', label: 'Free', text: 'Not used at all.', idle: true },
-  { group: 'Not usable', keys: ['reserved'] },
-  { key: 'reserved', label: 'Reserved by the hardware', text: 'Kept by the firmware and devices: Windows never gets it.', idle: true },
-];
-const usageOf = (b, key) => (key === 'kernel' ? b.nonpaged + b.paged + b.code + b.system_cache : b[key]);
-let usageRows = null;
+// ---------- Memory page: built once, filled by renderMemory ----------
 
-function renderUsage(b) {
-  if (!usageRows) {
-    usageRows = USAGE.map(u => {
-      if (u.group) {
-        const head = el('div', 'group');
-        head.append(el('span', null, u.group), el('span', 'size'));
-        $('mem-usage').append(head);
-        return { ...u, size: head.lastChild };
-      }
-      const what = el('div', 'what');
-      const small = el('small');
-      what.append(el('b', null, u.label), small);
-      const size = el('div', 'size');
-      const meter = el('div', 'meter' + (u.idle ? ' idle' : ''));
-      meter.setAttribute('aria-hidden', 'true');
-      meter.append(el('i'));
-      $('mem-usage').append(what, size, meter);
-      return { ...u, small, size, fill: meter.firstChild };
-    });
+// The page's controls: the part read in "Where it goes", the programs table's filter and order,
+// and the paging strip's hovered second (a cell index).
+const memView = { part: 'programs', show: 'all', prog: { key: 'mem', dir: 'desc' }, query: '', hover: null };
+let memKpis = null;
+let lastBreakdown = null;
+let lastMemPrograms = null;
+let lastModules = null;
+const memSize = b => (b >= GIB / 10 ? gib(b) + ' GB' : Math.round(b / 2 ** 20) + ' MB');
+// Every byte installed, in use then available then reserved. Parts with sub-parts list them.
+const PARTS = [
+  { id: 'programs', label: 'Programs', value: b => b.programs, text: 'Private memory of the running programs. They are all in the table below.' },
+  { id: 'compressed', label: 'Compressed memory', value: b => b.compressed, text: 'Program memory Windows compressed instead of writing it to disk. Task Manager does not list it.' },
+  { id: 'windows', label: 'Windows and drivers', value: b => b.nonpaged + b.paged + b.code + b.system_cache, text: 'The Windows kernel, its drivers and the system file cache.',
+    subs: b => [['Never paged out', b.nonpaged], ['Can be paged out', b.paged], ['Driver code', b.code], ['System file cache', b.system_cache]] },
+  { id: 'other', label: 'Other in use', value: b => b.other + b.modified,
+    text: 'Files and DLLs shared by programs, counted once, page tables, memory locked by drivers, and changes waiting to be written to disk.',
+    subs: b => [['Waiting to be written to disk', b.modified]] },
+  { id: 'cache', label: 'File cache', value: b => b.standby,
+    text: 'Recently used files kept in memory to open them faster. Windows gives it to programs as soon as they need it: it is available memory.' },
+  { id: 'free', label: 'Free', value: b => b.free, text: 'Not used at all.' },
+  { id: 'reserved', label: 'Reserved by hardware', value: b => b.reserved, text: 'Kept by the firmware and devices: Windows never gets it.' },
+];
+const IN_USE = ['programs', 'compressed', 'windows', 'other'];
+// Growth: each program's private memory over the last 2 minutes, while the page is open.
+const GROWTH_WINDOW = 120e3;
+const growth = new Map();
+let growthAt = 0;
+let trackedSample = null;
+
+// Series only this page charts: memory in use and available, and paging to disk.
+function recordMem(s) {
+  add('mem-used', s.ram_used);
+  add('mem-avail', info.ram_total - s.ram_used);
+  add('mem-paging', s.paging);
+}
+
+// Hard page reads also bring programs' files in, so they only count against memory when it is short.
+const memShort = avail => avail != null && avail / info.ram_total < 0.1;
+const pagingKind = (reads, avail) => (reads == null ? null : reads < 0.5 ? 'none' : memShort(avail) ? 'heat' : 'power');
+
+function buildMemPage() {
+  if (memKpis) return;
+  const root = $('mem-kpis');
+  memKpis = { used: kpiCard(root, 'In use'), avail: kpiCard(root, 'Available'), commit: kpiCard(root, 'Committed'), paging: kpiCard(root, 'Paging to disk') };
+  chart(memKpis.used.spark, 'mem-used', { bare: true, max: () => info.ram_total });
+  chart(memKpis.avail.spark, 'mem-avail', { bare: true, max: () => info.ram_total });
+  chart(memKpis.commit.spark, 'commit', { bare: true, max: () => last?.ram_commit_limit || Math.max(1, ...known(line('commit'))) });
+  chart(memKpis.paging.spark, 'mem-paging', { bare: true, max: () => Math.max(50, ...known(line('mem-paging'))) });
+  const strip = $('paging-strip');
+  strip.replaceChildren(...Array.from({ length: HISTORY }, () => el('i')));
+  strip.addEventListener('pointermove', e => {
+    const r = strip.getBoundingClientRect();
+    const i = Math.max(0, Math.min(HISTORY - 1, Math.floor((e.clientX - r.left) / r.width * HISTORY)));
+    if (i !== memView.hover) { memView.hover = i; renderPaging(); }
+  });
+  strip.addEventListener('pointerleave', () => { memView.hover = null; renderPaging(); });
+  $('mem-parts').replaceChildren(...PARTS.map(p => {
+    const b = el('button', 'part part-' + p.id);
+    b.type = 'button';
+    b.dataset.part = p.id;
+    b.addEventListener('click', () => { memView.part = p.id; if (lastBreakdown) renderParts(lastBreakdown); });
+    return b;
+  }));
+  $('mem-legend').replaceChildren(...PARTS.map(p => {
+    const item = el('span', 'part-' + p.id);
+    item.append(el('i'), el('span', null, p.label), el('b'));
+    return item;
+  }));
+}
+
+function renderPaging() {
+  const reads = line('mem-paging'), avail = line('mem-avail'), off = HISTORY - reads.length;
+  const cells = $('paging-strip').children;
+  for (let c = 0; c < HISTORY; c++) {
+    const k = c < off ? null : pagingKind(reads[c - off], avail[c - off]);
+    cells[c].className = (k ?? 'empty') + (memView.hover === c ? ' at' : '');
   }
-  for (const r of usageRows) {
-    const v = r.group ? r.keys.reduce((a, k) => a + usageOf(b, k), 0) : usageOf(b, r.key);
-    const share = b.installed ? v / b.installed * 100 : 0;
-    r.size.innerHTML = `<b>${memSize(v)}</b> <small>${share < 1 && v > 0 ? '<1' : Math.round(share)} %</small>`;
-    if (r.group) continue;
-    r.small.textContent = typeof r.text === 'function' ? r.text(b) : r.text;
-    r.fill.style.width = share.toFixed(2) + '%';
+  const busy = reads.filter(v => v >= 0.5).length;
+  $('paging-strip').setAttribute('aria-label', `Paging to disk in the last 2 minutes: ${busy} of ${reads.length} seconds`);
+  const i = memView.hover == null ? reads.length - 1 : memView.hover - off;
+  if (i < 0 || reads[i] == null) { $('paging-at').replaceChildren(); return; }
+  const ago = reads.length - 1 - i;
+  const commit = line('commit')[i], limit = last?.ram_commit_limit;
+  const what = [Math.round(reads[i]) + ' reads/s', commit != null && limit && `committed ${Math.round(commit / limit * 100)} %`, avail[i] != null && `available ${gib(avail[i])} GB`];
+  $('paging-at').replaceChildren(el('b', null, memView.hover == null || !ago ? 'Now' : ago + ' s ago'),
+    ' ' + what.filter(Boolean).join(' · ') + (memView.hover == null ? ' · hover the strip to read any second' : ''));
+}
+
+function renderParts(b) {
+  const installed = b.installed || info.ram_total;
+  const used = IN_USE.reduce((a, id) => a + PARTS.find(p => p.id === id).value(b), 0);
+  const avail = b.standby + b.free;
+  const at = v => (v / installed * 100).toFixed(2) + '%';
+  const [usedBracket, availBracket] = [$('bracket-used'), $('bracket-avail')];
+  usedBracket.style.left = '0';
+  // 6 px short of the parts they cover, so the two brackets read as two.
+  usedBracket.style.width = `calc(${at(used)} - 6px)`;
+  usedBracket.replaceChildren('In use ', el('b', null, memSize(used)));
+  availBracket.style.left = at(used);
+  availBracket.style.width = `calc(${at(avail)} - 6px)`;
+  availBracket.replaceChildren('Available ', el('b', null, memSize(avail)));
+  for (const button of $('mem-parts').children) {
+    const p = PARTS.find(x => x.id === button.dataset.part);
+    button.style.flexGrow = Math.max(0, p.value(b));
+    button.setAttribute('aria-pressed', memView.part === p.id);
+    button.setAttribute('aria-label', `${p.label}: ${memSize(p.value(b))}`);
+    button.title = `${p.label}: ${memSize(p.value(b))}`;
   }
+  [...$('mem-legend').children].forEach((item, i) => { item.lastChild.textContent = memSize(PARTS[i].value(b)); });
+  const p = PARTS.find(x => x.id === memView.part);
+  text('part-name', p.label);
+  text('part-size', `${memSize(p.value(b))} · ${Math.round(p.value(b) / installed * 100)} % of installed`);
+  text('part-text', p.text);
+  $('part-subs').replaceChildren(...(p.subs ? p.subs(b) : []).map(([k, v]) => pair(k, memSize(v))));
+  $('mem-programs-card').classList.toggle('linked', memView.part === 'programs');
+}
+
+// Adds this sample's programs to their 2-minute history. A gap means the page was closed, so
+// older points no longer describe the last 2 minutes.
+function trackGrowth(progs) {
+  const now = Date.now();
+  if (now - growthAt > 3000) growth.clear();
+  growthAt = now;
+  const seen = new Set(progs.map(p => p.name));
+  for (const p of progs) {
+    const points = growth.get(p.name) ?? growth.set(p.name, []).get(p.name);
+    points.push([now, p.ram]);
+    // Keep the newest point that is already 2 minutes old, and everything after it.
+    while (points.length > 1 && now - points[1][0] >= GROWTH_WINDOW) points.shift();
+  }
+  for (const name of growth.keys()) if (!seen.has(name)) growth.delete(name);
+}
+const growthOf = p => {
+  const points = growth.get(p.name);
+  return points && growthAt - points[0][0] >= GROWTH_WINDOW - 2000 ? p.ram - points[0][1] : null;
+};
+
+// Programs: every program, by name, sorted on the chosen column; "Growing" keeps those up 50 MB or more.
+function renderMemPrograms(progs) {
+  const q = memView.query.trim().toLowerCase();
+  const { key, dir } = memView.prog;
+  const rows = progs.map(p => ({ p, g: growthOf(p) }));
+  const value = { count: r => r.p.count, mem: r => r.p.ram, growth: r => r.g }[key];
+  const cmp = key === 'name' ? (a, b) => programName(a.p).localeCompare(programName(b.p)) : (a, b) => value(a) - value(b);
+  // Programs without 2 minutes of history stay at the end, whichever the order.
+  const list = rows.filter(r => (memView.show === 'all' || r.g >= 50 * 2 ** 20) && programName(r.p).toLowerCase().includes(q))
+    .sort((a, b) => (key === 'growth' && (a.g == null || b.g == null) ? (a.g == null) - (b.g == null) : (dir === 'asc' ? 1 : -1) * cmp(a, b)));
+  const shown = list.slice(0, PROGRAM_ROWS);
+  const largest = Math.max(1, ...progs.map(p => p.ram));
+  const mb = b => Math.round(b / 2 ** 20).toLocaleString('en-US');
+  $('mem-prog-rows').replaceChildren(...shown.map(({ p, g }) => {
+    const name = el('td', 'name', programName(p));
+    name.title = programName(p);
+    const bar = el('span', 'mini'), fill = el('i');
+    fill.style.width = (p.ram / largest * 100).toFixed(1) + '%';
+    bar.append(fill);
+    const cell = el('div', 'cpu-cell');
+    cell.append(bar, el('span', null, mb(p.ram)));
+    const mem = el('td');
+    mem.append(cell);
+    const grew = el('td', 'num growth' + (g != null && g >= 500 * 2 ** 20 ? ' big' : ''), g == null ? '–' : (g >= 0 ? '+' : '−') + mb(Math.abs(g)));
+    const tr = el('tr');
+    tr.append(name, el('td', 'num count', p.count), mem, grew);
+    return tr;
+  }));
+  text('mem-prog-hint', `${shown.length} of ${progs.length} running`);
+  const empty = $('mem-prog-empty');
+  empty.hidden = list.length > 0;
+  if (!list.length) empty.textContent = q ? `No program matches “${memView.query.trim()}”.` : 'No program grew by 50 MB or more in the last 2 minutes.';
+}
+
+// Plenty of memory free / Getting full / Under pressure: from the commit headroom, the memory
+// available and paging to disk, never from "in use" alone, which the file cache inflates.
+function memVerdict(s, b, progs) {
+  const total = info.ram_total, limit = s.ram_commit_limit;
+  const avail = total - s.ram_used, share = avail / total, pct = limit ? s.ram_commit / limit : 0;
+  const reads = line('mem-paging').slice(-10);
+  const sustained = test => reads.length === 10 && reads.every(v => v != null && test(v));
+  const lead = progs?.length ? progs.reduce((a, p) => (p.ram > a.ram ? p : a)) : null;
+  const uses = lead ? `${programName(lead)} uses the most: ${gib(lead.ram)} GB.` : '';
+  if (pct > 0.95 || (sustained(v => v > 50) && share < 0.1)) {
+    return ['heat', 'Under pressure', `Windows reads ${Math.round(s.paging ?? 0)} pages a second back from disk and only ${gib(avail)} GB is available. ` + uses];
+  }
+  if (pct >= 0.8 || share < 0.1 || (sustained(v => v >= 0.5) && share < 0.2)) {
+    return ['full', 'Getting full', (limit ? `Committed ${gib(s.ram_commit)} of ${gib(limit)} GB (${Math.round(pct * 100)} %). ` : '') + uses];
+  }
+  const quiet = s.paging != null && reads.every(v => v == null || v < 0.5);
+  return ['normal', 'Plenty of memory free', `${gib(avail)} GB available` + (b ? `, ${gib(b.standby)} GB of it file cache that Windows gives back when needed.` : '.')
+    + (quiet ? ' Nothing is paging to disk.' : '')];
 }
 
 function renderMemory(s) {
-  text('p-ram-used', gib(s.ram_used));
-  text('p-ram-free', gib(info.ram_total - s.ram_used));
-  text('p-ram-commit', gib(s.ram_commit));
-  text('p-ram-commit-of', s.ram_commit_limit ? `of ${gib(s.ram_commit_limit, 0)} GB` : 'GB');
   const d = s.detail || {};
-  // Same figure as the breakdown's "File cache" line once the breakdown is there.
-  text('p-ram-cached', gib(d.memory ? d.memory.standby : s.ram_cached));
-  if (d.modules) {
-    rows('modules', d.modules, m => [m.slot, m.size_mb >= 1024 ? m.size_mb / 1024 + ' GB' : m.size_mb + ' MB', m.kind || '–',
-      m.configured ? `${m.configured} MT/s` + (m.speed && m.speed !== m.configured ? ` (rated ${m.speed})` : '') : (m.speed ? m.speed + ' MT/s' : '–'),
-      m.maker || '–', m.part || '–']);
+  if (d.memory) lastBreakdown = d.memory;
+  if (d.modules) lastModules = d.modules;
+  if (d.memory_programs) {
+    lastMemPrograms = d.memory_programs;
+    if (s !== trackedSample) { trackedSample = s; trackGrowth(d.memory_programs); }
   }
-  if (d.memory) renderUsage(d.memory);
-  if (d.top_ram) rows('top-ram', d.top_ram, p => [procCell(p), memSize(p.ram)], true);
+  const b = lastBreakdown, total = info.ram_total, limit = s.ram_commit_limit;
+  const avail = total - s.ram_used;
+  const mods = (lastModules || []).toSorted((x, y) => x.slot.localeCompare(y.slot, undefined, { numeric: true }));
+  const installed = b?.installed || mods.reduce((a, m) => a + m.size_mb * 2 ** 20, 0) || total;
+  const kinds = [...new Set(mods.map(m => m.kind).filter(Boolean))].join(', ');
+  text('mem-head-sub', [`${gib(installed, 0)} GB installed`, kinds, mods.length && `${mods.length} module${mods.length > 1 ? 's' : ''}`].filter(Boolean).join(' · '));
+
+  const [tone, verdict, why] = memVerdict(s, b, lastMemPrograms);
+  text('mem-verdict', verdict);
+  text('mem-why', why);
+  $('mem-status').className = 'status ' + tone;
+  $('mem-status-card').classList.toggle('heat', tone === 'heat');
+  $('mem-status-card').classList.toggle('full', tone === 'full');
+
+  // The four readings.
+  const biggest = b && IN_USE.map(id => PARTS.find(p => p.id === id)).reduce((x, y) => (y.value(b) > x.value(b) ? y : x));
+  setKpi(memKpis.used, { sub: `of ${gib(total, 0)} GB`, value: gib(s.ram_used), unit: 'GB', pct: s.ram_used / total * 100, lo: '0', hi: `${gib(total, 0)} GB`,
+    note: biggest ? `${biggest.label} ${memSize(biggest.value(b))}, the largest part` : '', mm: minAvgMax('mem-used', v => gib(v) + ' GB') });
+  setKpi(memKpis.avail, { sub: 'free + file cache', value: gib(avail), unit: 'GB', pct: (b ? b.free : avail) / total * 100, extra: b ? b.standby / total * 100 : 0,
+    lo: '0', hi: `${gib(total, 0)} GB`, note: b ? `${gib(b.standby)} GB file cache, given back when needed` : '', mm: minAvgMax('mem-avail', v => gib(v) + ' GB') });
+  const pct = limit ? s.ram_commit / limit : 0;
+  setKpi(memKpis.commit, { sub: limit ? `of ${gib(limit)} GB` : '', value: gib(s.ram_commit), unit: 'GB', pct: pct * 100,
+    state: pct > 0.95 ? ['serious', 'Near the limit'] : pct >= 0.8 ? ['warning', 'Getting full'] : null, zone: [80, 20],
+    tick: limit ? [total / limit * 100, `Memory ${gib(total, 0)}`] : null, lo: '0', hi: limit ? `${gib(limit)} GB` : '',
+    note: 'Commit limit = memory + page file', mm: minAvgMax('commit', v => gib(v) + ' GB') });
+  const reads = s.paging, short = memShort(avail);
+  setKpi(memKpis.paging, { sub: 'hard page reads', value: reads == null ? '–' : Math.round(reads), unit: 'reads/s', pct: reads == null ? 0 : reads / 200 * 100,
+    state: reads >= 0.5 && short ? ['serious', 'Memory is short'] : null, lo: '0', hi: '200/s',
+    note: reads == null ? '' : reads < 0.5 ? 'None' : short ? 'Windows reads memory back from disk' : 'Normal while enough memory is available',
+    mm: minAvgMax('mem-paging', v => Math.round(v) + '/s') });
+
+  const fileSize = limit && limit > total ? limit - total : null;
+  const rated = mods.find(m => m.speed && m.configured && m.configured < m.speed);
+  const speed = mods.find(m => m.configured || m.speed);
+  $('mem-secondary').replaceChildren(...[
+    ['Compressed memory', b && memSize(b.compressed)],
+    ['Page file', fileSize && s.page_file_pct != null && `${gib(fileSize * s.page_file_pct / 100)} of ${gib(fileSize, 0)} GB`,
+      fileSize && s.page_file_peak_pct != null ? `peak ${gib(fileSize * s.page_file_peak_pct / 100)}` : ''],
+    ['Reserved by hardware', b && memSize(b.reserved)],
+    ['Speed', speed && `${speed.configured || speed.speed} MT/s`, rated ? `rated ${rated.speed}` : ''],
+  ].filter(([, v]) => v).map(([k, v, note]) => pair(k, v, note)));
+
+  renderPaging();
+  if (b) renderParts(b);
+  else text('part-name', 'Reading where the memory goes…');
+  if (lastMemPrograms) renderMemPrograms(lastMemPrograms);
+
+  $('modules').replaceChildren(...mods.map(m => {
+    const row = el('div', 'module');
+    const sp = el('span', null, (m.configured || m.speed) ? `${m.configured || m.speed} MT/s ` : '–');
+    if (m.speed && m.configured && m.configured !== m.speed) sp.append(el('small', null, `rated ${m.speed}`));
+    row.append(el('b', null, [m.slot, m.bank].filter(Boolean).join(' · ')), el('span', null, m.size_mb >= 1024 ? m.size_mb / 1024 + ' GB' : m.size_mb + ' MB'),
+      el('span', null, m.kind || '–'), sp, el('span', null, [m.maker, m.part].filter(Boolean).join(' ')));
+    return row;
+  }));
+  const note = $('modules-note');
+  note.hidden = !rated;
+  if (rated) note.textContent = `Running at ${rated.configured} of its rated ${rated.speed} MT/s. The motherboard sets this speed; it is not a fault.`;
+
+  const sizes = [...new Set(mods.map(m => m.size_mb))];
+  $('mem-specs').replaceChildren(...[
+    ['Installed', `${gib(installed, 0)} GB`],
+    ['Usable', `${gib(total)} GB`],
+    ['Type', kinds],
+    ['Modules', mods.length && (sizes.length === 1 ? `${mods.length} × ${sizes[0] >= 1024 ? sizes[0] / 1024 + ' GB' : sizes[0] + ' MB'}` : String(mods.length))],
+    ['Speed', speed && `${speed.configured || speed.speed} MT/s` + (rated ? ` (rated ${rated.speed})` : '')],
+    ['Commit limit', limit && `${gib(limit)} GB`],
+    ['Page file', fileSize && `${gib(fileSize, 0)} GB`],
+  ].filter(([, v]) => v).map(([k, v]) => pair(k, v)));
 }
 
 // Disks and Network pages: one card per drive or adapter, rebuilt when the set changes.
@@ -1087,6 +1271,10 @@ function sortable(table, sort, redraw) {
 }
 sortable($('prog-table'), cpuView.prog, cpuPrograms);
 sortable($('gpu-prog-table'), gpuView.prog, gpuPrograms);
+const memPrograms = () => { if (lastMemPrograms) renderMemPrograms(lastMemPrograms); };
+$('mem-prog-filter').addEventListener('input', e => { memView.query = e.target.value; memPrograms(); });
+document.querySelectorAll('input[name="mem-show"]').forEach(r => r.addEventListener('change', () => { memView.show = r.value; memPrograms(); }));
+sortable($('mem-prog-table'), memView.prog, memPrograms);
 
 // ---------- settings ----------
 
@@ -1257,6 +1445,7 @@ function demoSource() {
         .map((v, i) => (i < P ? (v > 20 ? 4800 : 3000) : (v > 20 ? 3500 : 2200)) + rand(-80, 80)),
       cpu_vid: 1.2 + cpu / 600, cpu_power: d.power, cpu_pl1: 125, cpu_pl2: 180, cpu_limit: d.power > 120 ? 'power' : null,
       ram_commit: d.ram * 1.5, ram_commit_limit: 24 * GIB, ram_cached: 3.8 * GIB,
+      paging: t % 37 < 3 ? rand(2, 9) : 0, page_file_pct: 4.2, page_file_peak_pct: 6.8,
       net_down: down, net_up: up, net_rx: d.rx, net_tx: d.tx,
       adapters: [{ name: 'Ethernet', down, up, rx: d.rx, tx: d.tx }],
       disks: [
@@ -1267,9 +1456,9 @@ function demoSource() {
         mem_clock_mhz: g.load > 15 ? 10000 : 405, fan: g.fan, pstate: g.load > 15 ? 0 : 8, encoder: 0, decoder: Math.round(gpuEngines.decode),
         pcie: g.load > 15 ? 'Gen 4 ×16' : 'Gen 1 ×16', held_by: g.load > 90 ? ['power limit'] : [] },
       detail: {
-        programs: procs.map(p => ({ ...p })), top_ram: procs.toSorted((a, b) => b.ram - a.ram), memory,
+        programs: procs.map(p => ({ ...p })), memory_programs: procs.map(p => ({ ...p, ram: p.ram + (p.name === 'editor.exe' ? t * 3 * 2 ** 20 : 0) })), memory,
         gpu_programs: gpuPrograms, gpu_engines: gpuEngines,
-        modules: [1, 2].map(n => ({ slot: 'DIMM ' + n, size_mb: 8192, kind: 'DDR5', speed: 5600, configured: 5600, maker: 'Example', part: 'EX-DDR5-8G' })),
+        modules: [1, 2].map(n => ({ slot: 'DIMM ' + n, bank: 'BANK ' + (n - 1), size_mb: 8192, kind: 'DDR5', speed: 5600, configured: 5200, maker: 'Example', part: 'EX-DDR5-8G' })),
         adapters: [{ name: 'Ethernet', description: 'Demo network adapter', mac: '00-00-00-00-00-00', link_bps: 1e9, ips: ['192.0.2.20'] }],
       },
     };

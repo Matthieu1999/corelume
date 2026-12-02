@@ -6,8 +6,9 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::ptr::null_mut;
 use windows_sys::Win32::System::Performance::{
-    PDH_FMT_COUNTERVALUE, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_LARGE, PDH_HCOUNTER, PDH_HQUERY, PdhAddEnglishCounterW,
-    PdhCollectQueryData, PdhGetFormattedCounterArrayW, PdhGetFormattedCounterValue, PdhOpenQueryW,
+    PDH_FMT_COUNTERVALUE, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_FMT_LARGE, PDH_HCOUNTER, PDH_HQUERY,
+    PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW, PdhGetFormattedCounterValue,
+    PdhOpenQueryW,
 };
 use windows_sys::Win32::System::ProcessStatus::{GetPerformanceInfo, PERFORMANCE_INFORMATION};
 use windows_sys::Win32::System::SystemInformation::{GetPhysicallyInstalledSystemMemory, GetSystemFirmwareTable};
@@ -21,6 +22,60 @@ pub fn commit_and_cache() -> Option<(u64, u64, u64)> {
     }
     let page = p.PageSize as u64;
     Some((p.CommitTotal as u64 * page, p.CommitLimit as u64 * page, p.SystemCache as u64 * page))
+}
+
+/// Paging to disk and the page file's use. Three counters, cheap enough to read every second,
+/// so the Memory page opens with its last 2 minutes.
+pub struct Paging {
+    query: PDH_HQUERY,
+    reads: PDH_HCOUNTER,
+    /// Absent when there is no page file.
+    usage: Option<(PDH_HCOUNTER, PDH_HCOUNTER)>,
+}
+
+// PDH handles are plain process-wide handles; the sampler thread owns this.
+unsafe impl Send for Paging {}
+
+impl Drop for Paging {
+    fn drop(&mut self) {
+        unsafe { PdhCloseQuery(self.query) };
+    }
+}
+
+impl Paging {
+    pub fn new() -> Option<Self> {
+        let mut query = null_mut();
+        if unsafe { PdhOpenQueryW(std::ptr::null(), 0, &mut query) } != 0 {
+            return None;
+        }
+        // Built before the counters, so Drop closes the query if the first one fails.
+        let mut paging = Self { query, reads: null_mut(), usage: None };
+        let add = |path: &str| {
+            let mut counter = null_mut();
+            (unsafe { PdhAddEnglishCounterW(query, wide(path).as_ptr(), 0, &mut counter) } == 0).then_some(counter)
+        };
+        paging.reads = add(r"\Memory\Page Reads/sec")?;
+        paging.usage = add(r"\Paging File(_Total)\% Usage").zip(add(r"\Paging File(_Total)\% Usage Peak"));
+        // Page Reads/sec is a rate: it needs a first sample to diff against.
+        unsafe { PdhCollectQueryData(query) };
+        Some(paging)
+    }
+
+    /// Hard page reads per second (reads from disk to bring memory back), and the page file's
+    /// use and peak use in %.
+    pub fn read(&mut self) -> (Option<f32>, Option<f32>, Option<f32>) {
+        if unsafe { PdhCollectQueryData(self.query) } != 0 {
+            return (None, None, None);
+        }
+        let value = |counter: PDH_HCOUNTER| {
+            let mut v: PDH_FMT_COUNTERVALUE = unsafe { std::mem::zeroed() };
+            let ok = unsafe { PdhGetFormattedCounterValue(counter, PDH_FMT_DOUBLE, null_mut(), &mut v) } == 0;
+            // The struct starts zeroed, so reading the value is sound even when the call failed.
+            (ok && v.CStatus <= 1).then_some(unsafe { v.Anonymous.doubleValue } as f32)
+        };
+        let (usage, peak) = self.usage.map_or((None, None), |(u, p)| (value(u), value(p)));
+        (value(self.reads), usage, peak)
+    }
 }
 
 /// Every byte of installed RAM, by use. "In use" is programs + compressed + kernel +
@@ -169,6 +224,8 @@ fn split(usable: u64, installed: u64, m: &[u64], free: u64, sets: &PrivateSets) 
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct Module {
     pub slot: String,
+    /// The board's bank label ("BANK 1", "P0 CHANNEL A"…), as the firmware words it.
+    pub bank: String,
     pub size_mb: u64,
     pub kind: &'static str,
     /// Rated and currently configured speed, in MT/s.
@@ -235,6 +292,7 @@ fn parse_modules(t: &[u8]) -> Vec<Module> {
             if size_mb > 0 {
                 out.push(Module {
                     slot: text(0x10),
+                    bank: text(0x11),
                     size_mb,
                     kind: memory_type(f[0x12]),
                     speed: speed(0x15),
@@ -278,6 +336,7 @@ mod tests {
         f[1] = 0x22;
         f[0x0C..0x0E].copy_from_slice(&size.to_le_bytes());
         f[0x10] = 1; // slot
+        f[0x11] = 4; // bank
         f[0x12] = 0x22; // DDR5
         f[0x15..0x17].copy_from_slice(&5600u16.to_le_bytes());
         f[0x17] = 2; // maker
@@ -289,7 +348,7 @@ mod tests {
 
     #[test]
     fn reads_installed_modules_and_skips_empty_slots() {
-        let mut t = device(16384, b"DIMM 1\0Example\0EX-DDR5-16G\0\0");
+        let mut t = device(16384, b"DIMM 1\0Example\0EX-DDR5-16G\0BANK 0\0\0");
         t.extend(device(0, b"DIMM 2\0\0")); // empty slot
         t.extend([127, 4, 0, 0, 0, 0]);
         let m = parse_modules(&t);
@@ -298,6 +357,7 @@ mod tests {
             m[0],
             Module {
                 slot: "DIMM 1".into(),
+                bank: "BANK 0".into(),
                 size_mb: 16384,
                 kind: "DDR5",
                 speed: Some(5600),
