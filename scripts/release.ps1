@@ -26,9 +26,10 @@ $Notes = (Resolve-Path $Notes).Path
 Set-Location (Split-Path $PSScriptRoot -Parent)
 
 function Invoke-Step([string]$Name, [scriptblock]$Command) {
-    # Tools write their progress to stderr: only their exit code tells a failure.
+    # Tools write their progress to stderr: only their exit code tells a failure. A blank stderr
+    # line would print as the name of its exception type, so print the message itself.
     $ErrorActionPreference = 'Continue'
-    & $Command 2>&1 | ForEach-Object { "$_" }
+    & $Command 2>&1 | ForEach-Object { if ($_ -is [Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" } }
     if ($LASTEXITCODE -ne 0) { throw "$Name failed." }
 }
 
