@@ -1,6 +1,6 @@
 [package]
 name = "corelume"
-version = "1.0.6"
+version = "1.1.0"
 edition = "2024"
 description = "A light, good-looking system monitor dashboard"
 license = "MIT"
