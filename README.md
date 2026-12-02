@@ -24,7 +24,7 @@ on one dashboard, plus small widgets pinned to your desktop.
 
 ## Install
 
-1. Download `Corelume_1.0.4_x64-setup.exe` from the [latest release](../../releases/latest).
+1. Download `Corelume_1.0.5_x64-setup.exe` from the [latest release](../../releases/latest).
 2. Run it and accept the administrator prompt.
 
    The installer is not signed, so Windows SmartScreen may warn you: choose
@@ -44,8 +44,10 @@ there and choose **Quit Corelume**.
 ## Update
 
 In Corelume, open **Settings** and choose **Check for updates**, under **About**. When a
-newer version is out, **Download and install** downloads its setup from GitHub, checks it
-against the checksum GitHub publishes, and starts it. Corelume closes while it runs.
+newer version is out, **Download and install** downloads its setup and the setup's signature
+from GitHub, and starts the setup only if it is signed with the Corelume release key, whose
+public half is built into Corelume. A release changed by anyone without that key is refused,
+even on GitHub. Corelume closes while the setup runs.
 
 Or by hand:
 
@@ -87,6 +89,26 @@ push if a test fails:
 ```sh
 git config core.hooksPath .githooks
 ```
+
+### Publishing a release
+
+Setups are signed with the owner's release key, an ECDSA P-256 key kept outside the
+repository. Corelume embeds its public half, [src-tauri/release-key.pub](src-tauri/release-key.pub),
+and installs an update only if its setup carries a valid signature. This is not a code signing
+certificate: Windows SmartScreen still warns when you download the setup yourself.
+
+Raise the version in `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.lock`
+and the setup name in [Install](#install), and merge. Then, from an up-to-date `main`, with the
+release notes in a Markdown file outside the repository:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\release.ps1 -Pfx <key file> -Notes <notes file>
+```
+
+It builds the setup, signs it (`scripts\sign-release.ps1`), tags `v<version>`, publishes the
+release with `Corelume_<version>_x64-setup.exe`, its `.sig` and the PawnIO source archives, and
+keeps the released commit as the branch `release/<version>`. `-DryRun` builds and signs without
+publishing.
 
 ## License
 
