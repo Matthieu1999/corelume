@@ -189,6 +189,9 @@ pub struct Sampler {
     drive_info: Option<(Instant, Vec<u32>, Vec<disk::DriveInfo>)>,
     /// Each process's disk bytes at the last tick on the Disks page.
     disk_bytes: HashMap<u32, (u64, u64)>,
+    /// Ticks in a row on the Overview, which reads programs every third one.
+    overview_ticks: u32,
+    adapter_info: Option<(Instant, Vec<u64>, Vec<net::Details>)>,
     /// Wired adapter name → its fastest link in bit/s, kept in `links_file`.
     links: HashMap<String, u64>,
     links_file: Option<PathBuf>,
@@ -241,6 +244,8 @@ impl Sampler {
             drive_activity: disk::Activity::new(),
             drive_info: None,
             disk_bytes: HashMap::new(),
+            overview_ticks: 0,
+            adapter_info: None,
             links: HashMap::new(),
             links_file: None,
         };
@@ -331,49 +336,32 @@ impl Sampler {
         let detail = match page {
             "cpu" => Some(Detail { programs: Some(top(self.processes(), usize::MAX, |p| p.cpu)), ..Detail::default() }),
             "memory" => {
-                if self.mem_counters.is_none() {
-                    self.mem_counters = memory::Counters::new();
-                }
-                let total = self.sys.total_memory();
-                let read = self.mem_counters.as_mut().and_then(|c| c.read(total));
-                // Every program, largest first, so the table can sort, filter and follow growth.
-                let memory_programs = read.as_ref().map(|(_, sets)| {
-                    let procs = sets
-                        .iter()
-                        .filter(|(name, _)| name.as_str() != "Memory Compression")
-                        .map(|(name, &(ram, count))| Proc { name: name.clone(), count, cpu: 0.0, ram })
-                        .collect();
-                    top(procs, usize::MAX, |p| p.ram as f32)
-                });
-                Some(Detail {
-                    memory_programs,
-                    memory: read.map(|(b, _)| b),
-                    modules: Some(self.modules.get_or_insert_with(memory::modules).clone()),
-                    ..Detail::default()
-                })
+                let (memory_programs, memory) = self.memory_detail();
+                Some(Detail { memory_programs, memory, modules: Some(self.modules.get_or_insert_with(memory::modules).clone()), ..Detail::default() })
             }
             "network" => Some(Detail { adapters: Some(net::details(&luids)), net_programs: Some(self.net_programs()), ..Detail::default() }),
-            "disks" => {
-                let numbers: Vec<u32> = drives.iter().map(|d| d.disk).collect();
-                let stale = self.drive_info.as_ref().is_none_or(|(at, known, _)| at.elapsed() > Duration::from_secs(60) || *known != numbers);
-                if stale {
-                    self.drive_info = Some((Instant::now(), numbers.clone(), disk::info(&numbers)));
+            "disks" => Some(Detail { drives: Some(self.drive_info(&drives)), disk_programs: self.disk_programs(secs), ..Detail::default() }),
+            "gpu" => self.gpu_detail().map(|(procs, engines)| Detail { gpu_programs: Some(procs), gpu_engines: Some(engines), ..Detail::default() }),
+            "overview" => {
+                // Each page's verdict needs its detail. Drive health and adapter addresses change
+                // rarely: every 60 s. Programs cost about 35 ms on a busy PC, so on the page that
+                // stays open for hours they are read every 3 s and the UI keeps the last ones.
+                let mut d = Detail { drives: Some(self.drive_info(&drives)), adapters: Some(self.adapter_info(&luids)), ..Detail::default() };
+                self.overview_ticks = self.overview_ticks.wrapping_add(1);
+                if self.overview_ticks % 3 == 1 {
+                    d.programs = Some(top(self.processes(), usize::MAX, |p| p.cpu));
+                    (d.memory_programs, d.memory) = self.memory_detail();
+                    if let Some((procs, engines)) = self.gpu_detail() {
+                        (d.gpu_programs, d.gpu_engines) = (Some(procs), Some(engines));
+                    }
                 }
-                Some(Detail {
-                    drives: self.drive_info.as_ref().map(|(_, _, list)| list.clone()),
-                    disk_programs: self.disk_programs(secs),
-                    ..Detail::default()
-                })
-            }
-            "gpu" => {
-                if self.gpu_use.is_none() {
-                    self.gpu_use = gpu_use::GpuUse::new();
-                }
-                let read = self.gpu_use.as_mut().and_then(gpu_use::GpuUse::read);
-                read.map(|(procs, engines)| Detail { gpu_programs: Some(self.gpu_programs(procs)), gpu_engines: Some(engines), ..Detail::default() })
+                Some(d)
             }
             _ => None,
         };
+        if page != "overview" {
+            self.overview_ticks = 0;
+        }
         if page != "disks" {
             // Rates need two ticks in a row on the page: start over when it opens again.
             self.disk_bytes.clear();
@@ -413,7 +401,8 @@ impl Sampler {
         }
     }
 
-    /// Refreshing every process costs a few milliseconds, so only the CPU and Memory pages ask.
+    /// Refreshing every process costs about 20 ms on a busy PC: the Processor page asks every
+    /// second, the Overview every 3 s.
     fn processes(&mut self) -> Vec<Proc> {
         self.sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().with_cpu().with_memory());
         let threads = self.sys.cpus().len().max(1) as f32;
@@ -430,6 +419,56 @@ impl Sampler {
 }
 
 impl Sampler {
+    /// Every program's private memory, largest first, and where all the memory goes.
+    fn memory_detail(&mut self) -> (Option<Vec<Proc>>, Option<memory::Breakdown>) {
+        if self.mem_counters.is_none() {
+            self.mem_counters = memory::Counters::new();
+        }
+        let total = self.sys.total_memory();
+        let read = self.mem_counters.as_mut().and_then(|c| c.read(total));
+        // Every program, so the Memory page can sort, filter and follow growth.
+        let programs = read.as_ref().map(|(_, sets)| {
+            let procs = sets
+                .iter()
+                .filter(|(name, _)| name.as_str() != "Memory Compression")
+                .map(|(name, &(ram, count))| Proc { name: name.clone(), count, cpu: 0.0, ram })
+                .collect();
+            top(procs, usize::MAX, |p| p.ram as f32)
+        });
+        (programs, read.map(|(b, _)| b))
+    }
+
+    /// The programs using the graphics card, and its engines' loads.
+    fn gpu_detail(&mut self) -> Option<(Vec<GpuProc>, gpu_use::Engines)> {
+        if self.gpu_use.is_none() {
+            self.gpu_use = gpu_use::GpuUse::new();
+        }
+        let (procs, engines) = self.gpu_use.as_mut().and_then(gpu_use::GpuUse::read)?;
+        Some((self.gpu_programs(procs), engines))
+    }
+
+    /// What each drive is, read again every 60 s or when a drive comes or goes.
+    fn drive_info(&mut self, drives: &[disk::DriveSample]) -> Vec<disk::DriveInfo> {
+        let numbers: Vec<u32> = drives.iter().map(|d| d.disk).collect();
+        let stale = self.drive_info.as_ref().is_none_or(|(at, known, _)| at.elapsed() > Duration::from_secs(60) || *known != numbers);
+        if stale {
+            self.drive_info = Some((Instant::now(), numbers.clone(), disk::info(&numbers)));
+        }
+        self.drive_info.as_ref().map(|(_, _, list)| list.clone()).unwrap_or_default()
+    }
+
+    /// The adapters' addresses for the Overview, read again every 60 s or when an adapter comes
+    /// or goes; the Network page reads them every second.
+    fn adapter_info(&mut self, luids: &[u64]) -> Vec<net::Details> {
+        let mut known = luids.to_vec();
+        known.sort_unstable();
+        let stale = self.adapter_info.as_ref().is_none_or(|(at, ids, _)| at.elapsed() > Duration::from_secs(60) || *ids != known);
+        if stale {
+            self.adapter_info = Some((Instant::now(), known, net::details(luids)));
+        }
+        self.adapter_info.as_ref().map(|(_, _, list)| list.clone()).unwrap_or_default()
+    }
+
     /// Each program's drive reads and writes since the last tick, in bytes per second, all
     /// drives together: Windows does not split them by drive. None without admin, and on the
     /// first tick on the page, which only sets the starting point.
@@ -585,6 +624,12 @@ mod tests {
         let mut gp = gd.gpu_programs.unwrap();
         gp.sort_by_key(|p| std::cmp::Reverse(p.mem));
         println!("{} gpu programs: {:?}", gp.len(), gp.iter().take(6).map(|p| (&p.name, p.count, p.mem >> 20, p.engines.d3, p.engines.decode)).collect::<Vec<_>>());
+        let ov = sampler.tick("overview").detail.unwrap();
+        println!("overview detail: {} programs, {} memory programs, {} gpu programs, engines {}, breakdown {}, {} drives, {} adapters",
+            ov.programs.map_or(0, |p| p.len()), ov.memory_programs.map_or(0, |p| p.len()), ov.gpu_programs.map_or(0, |p| p.len()),
+            ov.gpu_engines.is_some(), ov.memory.is_some(), ov.drives.map_or(0, |d| d.len()), ov.adapters.map_or(0, |a| a.len()));
+        let ov2 = sampler.tick("overview").detail.unwrap();
+        println!("overview second tick: programs {}, drives {}", ov2.programs.is_some(), ov2.drives.is_some());
         let nd = sampler.tick("network");
         let detail = nd.detail.unwrap();
         for a in detail.adapters.unwrap() {

@@ -30,78 +30,52 @@
 
   <main>
     <!-- Overview: every component at a glance; each title opens its page. -->
-    <section class="page grid" id="page-overview" aria-label="Overview">
-      <section class="card cpu">
-        <div class="card-head"><h2><a href="#cpu">Processor</a></h2><span class="sub" id="cpu-sub"></span></div>
-        <div class="figures">
-          <div class="fig"><span class="label">Load</span><span class="value"><b id="cpu-load">–</b><i>%</i></span></div>
-          <div class="fig"><span class="label">Package</span><span class="value"><b id="cpu-temp">–</b><i class="tu">°C</i><span class="state" id="cpu-temp-state" hidden></span></span></div>
-          <div class="fig"><span class="label">Power</span><span class="value"><b id="cpu-power">–</b><i>W</i><span class="state" id="cpu-limit" hidden></span></span></div>
-          <div class="fig"><span class="label">Clock</span><span class="value"><b id="cpu-clock">–</b><i>GHz</i></span></div>
-          <div class="fig"><span class="label">Hottest core</span><span class="value"><b id="cpu-hot">–</b><i class="tu">°C</i></span></div>
-        </div>
-        <p class="note cpu-note" hidden></p>
-        <canvas class="chart tall" data-series="cpu" role="img" aria-label="Processor load over the last 2 minutes"></canvas>
-        <div class="cores" id="cores"></div>
-      </section>
-
-      <section class="card gpu gpu-card">
-        <div class="card-head"><h2><a href="#gpu">Graphics</a></h2><span class="sub" id="gpu-sub"></span></div>
-        <div class="figures">
-          <div class="fig"><span class="label">Load</span><span class="value"><b id="gpu-load">–</b><i>%</i></span></div>
-          <div class="fig"><span class="label">Temperature</span><span class="value"><b id="gpu-temp">–</b><i class="tu">°C</i><span class="state" id="gpu-temp-state" hidden></span></span></div>
-        </div>
-        <p class="note gpu-note" hidden></p>
-        <canvas class="chart" data-series="gpu" role="img" aria-label="Graphics load over the last 2 minutes"></canvas>
-        <div class="meter-row">
-          <div class="meter-label"><span>Video memory</span><span><b id="vram-used">–</b> of <span id="vram-total">–</span> GB</span></div>
-          <div class="meter" id="vram-meter" role="meter" aria-label="Video memory in use in GB" aria-valuemin="0"><i id="vram-fill"></i></div>
-        </div>
-        <dl class="stats">
-          <div><dt>Power</dt><dd><b id="gpu-power">–</b> W</dd></div>
-          <div><dt>Clock</dt><dd><b id="gpu-clock">–</b> GHz</dd></div>
-          <div><dt>Fan</dt><dd><b id="gpu-fan">–</b> %</dd></div>
-        </dl>
-      </section>
-
-      <section class="card mem">
-        <div class="card-head"><h2><a href="#memory">Memory</a></h2><span class="sub" id="mem-sub"></span></div>
-        <div class="figures">
-          <div class="fig"><span class="label">In use</span><span class="value"><b id="ram-used">–</b><i>GB</i></span></div>
-          <div class="fig"><span class="label">Available</span><span class="value"><b id="ram-free">–</b><i>GB</i></span></div>
-        </div>
-        <canvas class="chart" data-series="ram" role="img" aria-label="Memory in use over the last 2 minutes"></canvas>
-        <div class="meter-row">
-          <div class="meter-label"><span>In use</span><span><b id="ram-pct">–</b> %</span></div>
-          <div class="meter" id="ram-meter" role="meter" aria-label="Memory in use" aria-valuemin="0" aria-valuemax="100"><i id="ram-fill"></i></div>
+    <!-- Overview: the five pages' verdicts, one row each, then programs beside the readings you choose.
+         Rows, tiles and program rows are built by the script. -->
+    <section class="page detail" id="page-overview" aria-label="Overview">
+      <section class="card span-all status-card" id="ov-status-card">
+        <div class="card-head ov-head"><h2>Overview</h2><span class="sub" id="ov-head-sub"></span><span class="held-at" id="ov-at"></span></div>
+        <div class="status normal" id="ov-status">
+          <span class="status-icon" aria-hidden="true"></span>
+          <b id="ov-verdict">–</b>
+          <span class="why" id="ov-why"></span>
         </div>
       </section>
 
-      <section class="card disks">
-        <div class="card-head"><h2><a href="#disks">Disks</a></h2><span class="sub" id="disk-sub"></span></div>
-        <div class="figures">
-          <div class="fig"><span class="label">Read</span><span class="value"><b id="disk-read">–</b><i id="disk-read-unit">B/s</i></span></div>
-          <div class="fig"><span class="label">Write</span><span class="value"><b id="disk-write">–</b><i id="disk-write-unit">B/s</i></span></div>
-        </div>
-        <canvas class="chart" data-series="disk-io" data-fmt="rate" data-max="auto" role="img" aria-label="Disk activity, read plus write, over the last 2 minutes"></canvas>
-        <div class="drive-list" id="drive-list"></div>
-      </section>
+      <div class="span-all ov-rows" id="ov-rows"></div>
+      <div class="span-all ov-axis" aria-hidden="true"><span>Click a row to open its page</span><span class="ov-time"><span>2 min ago</span><span>1 min ago</span><span>now</span></span></div>
 
-      <section class="card net">
-        <div class="card-head"><h2><a href="#network">Network</a></h2><span class="sub">Physical adapters</span></div>
-        <div class="net-cols">
-          <div>
-            <div class="fig"><span class="label">Download</span><span class="value"><b id="net-down">–</b><i id="net-down-unit">KB/s</i></span></div>
-            <canvas class="chart" data-series="down" data-fmt="rate" data-max="auto" role="img" aria-label="Download rate over the last 2 minutes"></canvas>
-            <p class="total">Received <b id="net-rx">–</b> since start</p>
+      <div class="span-all ov-bottom">
+        <section class="card programs-card" aria-labelledby="ov-programs-title">
+          <div class="head-wrap"><h2 id="ov-programs-title">Programs</h2><span class="sub">The busiest right now, all components</span></div>
+          <table class="table prog-table" id="ov-prog-table">
+            <thead><tr>
+              <th aria-sort="none"><button type="button" data-key="name" data-first="asc">Program<span aria-hidden="true"></span></button></th>
+              <th class="num opt" aria-sort="none"><button type="button" data-key="count" data-first="desc">Instances<span aria-hidden="true"></span></button></th>
+              <th aria-sort="descending"><button type="button" data-key="cpu" data-first="desc">CPU (%)<span aria-hidden="true">↓</span></button></th>
+              <th class="num" aria-sort="none"><button type="button" data-key="mem" data-first="desc">Memory (MB)<span aria-hidden="true"></span></button></th>
+              <th class="num opt" aria-sort="none"><button type="button" data-key="gpu" data-first="desc">GPU (%)<span aria-hidden="true"></span></button></th>
+            </tr></thead>
+            <tbody id="ov-prog-rows"></tbody>
+          </table>
+          <p class="hint" id="ov-prog-empty" hidden></p>
+          <p class="hint">CPU (%) of the whole processor · Memory (MB) private · GPU (%) busiest engine. The full tables stay on each page.</p>
+        </section>
+
+        <section class="ov-readings" aria-labelledby="ov-readings-title">
+          <div class="head-wrap">
+            <h2 id="ov-readings-title">More readings</h2>
+            <span class="sub" id="ov-readings-hint"></span>
+            <button type="button" class="ov-edit" id="ov-edit" aria-pressed="false">Edit</button>
           </div>
-          <div>
-            <div class="fig"><span class="label">Upload</span><span class="value"><b id="net-up">–</b><i id="net-up-unit">KB/s</i></span></div>
-            <canvas class="chart" data-series="up" data-fmt="rate" data-max="auto" role="img" aria-label="Upload rate over the last 2 minutes"></canvas>
-            <p class="total">Sent <b id="net-tx">–</b> since start</p>
+          <div class="ov-tiles" id="ov-tiles"></div>
+          <div class="ov-picker" id="ov-picker" role="dialog" aria-label="Add a reading" hidden>
+            <div class="ov-picker-head"><b>Add a reading</b><span class="sub" id="ov-picker-count"></span><button type="button" class="ov-close" id="ov-picker-close" aria-label="Close">×</button></div>
+            <div class="ov-tabs" id="ov-picker-tabs" role="tablist" aria-label="Component"></div>
+            <div id="ov-picker-list"></div>
           </div>
-        </div>
-      </section>
+        </section>
+      </div>
     </section>
 
     <!-- Processor: what it is doing and why, four readings, cores and programs, specifications.

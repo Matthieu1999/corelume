@@ -22,6 +22,11 @@ use win::{tasks, update};
 const HISTORY: usize = 120;
 /// Desktop widgets, in the order they are laid out.
 const WIDGETS: [&str; 5] = ["cpu", "gpu", "memory", "disks", "network"];
+/// Readings the Overview can show as tiles, in the catalogue's order (ui/app.js READINGS).
+const READINGS: [&str; 17] = [
+    "cpu-load", "cpu-temp", "cpu-power", "gpu-load", "gpu-temp", "gpu-power", "gpu-vram", "mem-used", "mem-commit", "mem-paging",
+    "disk-active", "disk-free", "disk-read", "disk-write", "net-down", "net-up", "net-errors",
+];
 /// Their window labels; widget positions come from the settings, not the window-state plugin.
 const WIDGET_LABELS: [&str; 5] = ["widget-cpu", "widget-gpu", "widget-memory", "widget-disks", "widget-network"];
 /// Logical pixels: widget size, space between widgets, space kept from the screen edges.
@@ -50,6 +55,8 @@ struct Settings {
     layout: String,
     /// Where a short last row goes in a grid layout: "left" or "right".
     align: String,
+    /// The Overview's "More readings" tiles, in the order the user arranged them.
+    readings: Vec<String>,
 }
 
 impl Default for Settings {
@@ -63,6 +70,7 @@ impl Default for Settings {
             col: 4,
             layout: "column".into(),
             align: "left".into(),
+            readings: ["cpu-power", "gpu-vram", "mem-paging", "disk-read"].map(String::from).to_vec(),
         }
     }
 }
@@ -85,6 +93,12 @@ impl Settings {
         self.row = self.row.min(4);
         self.col = self.col.min(4);
         self.widgets.retain(|id, _| WIDGETS.contains(&id.as_str()));
+        // Known readings only, each once, in the user's order.
+        let mut seen = Vec::new();
+        self.readings.retain(|id| READINGS.contains(&id.as_str()) && !seen.contains(id) && {
+            seen.push(id.clone());
+            true
+        });
         self
     }
 }
@@ -586,6 +600,11 @@ mod tests {
         assert_eq!((s.unit.as_str(), s.theme.as_str(), s.layout.as_str(), s.align.as_str()), ("C", "system", "column", "left"));
         assert_eq!(s.widgets.keys().collect::<Vec<_>>(), ["cpu"]);
         assert_eq!((s.row, s.col), (4, 4), "row clamped, missing col takes its default");
+        assert_eq!(s.readings, ["cpu-power", "gpu-vram", "mem-paging", "disk-read"], "missing readings take the default tiles");
+        let json = r#"{"readings":["net-up","<img>","cpu-load","net-up"]}"#;
+        assert_eq!(serde_json::from_str::<Settings>(json).unwrap().clean().readings, ["net-up", "cpu-load"], "unknown and repeated readings dropped");
+        let json = r#"{"readings":[]}"#;
+        assert!(serde_json::from_str::<Settings>(json).unwrap().clean().readings.is_empty(), "no tiles is a choice too");
     }
 
     #[test]
