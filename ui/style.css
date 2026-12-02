@@ -269,6 +269,11 @@ main { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .status.heat .status-icon { background: color-mix(in srgb, var(--serious) 16%, transparent); }
 .status.heat .status-icon::before { width: 11px; height: 10px; border-radius: 0; background: var(--serious); clip-path: polygon(50% 0, 100% 100%, 0 100%); }
 .status-card.heat { border-color: color-mix(in srgb, var(--serious) 45%, transparent); }
+/* Memory getting full: amber, a step before orange. */
+.status.full { background: color-mix(in srgb, var(--warning) 9%, transparent); }
+.status.full .status-icon { background: color-mix(in srgb, var(--warning) 14%, transparent); }
+.status.full .status-icon::before { width: 11px; height: 10px; border-radius: 0; background: var(--warning); clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+.status-card.full { border-color: color-mix(in srgb, var(--warning) 35%, transparent); }
 
 /* Four readings: big figure, a bar against the processor's own limits, a 2-minute sparkline. */
 /* Four across, then two by two, then one: never three and a lone fourth. */
@@ -286,6 +291,8 @@ main { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .gauge span { position: absolute; top: 0; bottom: 0; }
 .gauge .zone { border-radius: 0 3px 3px 0; background: color-mix(in srgb, var(--warning) 22%, transparent); }
 .gauge .fill { left: 0; width: 0; border-radius: 3px; background: var(--c, var(--accent)); }
+/* A second, pale part after the fill: memory that is available but holds the file cache. */
+.gauge .extra { border-radius: 0 3px 3px 0; background: color-mix(in srgb, var(--ink-2) 45%, transparent); }
 .gauge .tick { top: -3px; bottom: auto; width: 2px; height: 12px; border-radius: 1px; background: var(--ink-2); }
 .gauge-scale { position: relative; display: flex; justify-content: space-between; min-height: 14px; color: var(--ink-3); font-size: 11px; font-variant-numeric: tabular-nums; }
 .gauge-scale .tick-label { position: absolute; transform: translateX(-50%); color: var(--ink-2); white-space: nowrap; }
@@ -461,25 +468,51 @@ main { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 #gpu-prog-table .cpu-cell { min-width: 220px; }
 @container (max-width: 560px) { #gpu-prog-table .cpu-cell { min-width: 64px; } }
 
+/* Memory page. Paging legend: the strip's own colours, not buttons. */
+.paging-legend span { display: inline-flex; align-items: center; gap: 8px; color: var(--ink-2); font-size: 12px; }
+/* Where it goes: every gigabyte installed. In use in steps of the accent, available pale
+   (the file cache is spare room, not a problem), reserved dark. */
+.brackets { position: relative; height: 20px; font-size: 12px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.brackets span { position: absolute; top: 0; padding-bottom: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-bottom: 1px solid var(--ink-3); }
+.brackets b { color: var(--ink-1); font-weight: 600; }
+.parts { display: flex; gap: 2px; height: 34px; }
+.part { min-width: 3px; flex-basis: 0; padding: 0; border: 0; border-radius: 4px; cursor: pointer; background: var(--c); }
+.part:hover { filter: brightness(1.15); }
+.part[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--ink-1); }
+.part:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.part-programs { --c: var(--accent); }
+.part-compressed { --c: color-mix(in srgb, var(--accent) 72%, var(--surface)); }
+.part-windows { --c: color-mix(in srgb, var(--accent) 50%, var(--surface)); }
+.part-other { --c: color-mix(in srgb, var(--accent) 32%, var(--surface)); }
+.part-cache { --c: color-mix(in srgb, var(--ink-2) 40%, var(--surface)); }
+.part-free { --c: color-mix(in srgb, var(--ink-3) 22%, var(--surface)); }
+.part-reserved { --c: var(--axis); }
+.parts-legend { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 12px; }
+.parts-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.parts-legend i { width: 10px; height: 10px; border-radius: 2px; background: var(--c); }
+.parts-legend b { font-weight: 600; font-variant-numeric: tabular-nums; }
+.part-detail { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; border-radius: 10px; background: var(--surface-2); }
+.part-detail p { margin: 0; color: var(--ink-2); }
+.part-detail p b { color: var(--ink-1); font-weight: 600; }
+.part-detail dl { margin: 0; display: flex; flex-wrap: wrap; gap: 4px 20px; font-size: 12px; }
+.part-detail dl div { display: flex; gap: 5px; }
+.part-detail dt { color: var(--ink-3); }
+.part-detail dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+#mem-programs-card.linked { border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
+.prog-table td.growth { color: var(--ink-2); }
+.prog-table td.growth.big { color: var(--ink-1); font-weight: 600; }
+.modules-card #modules { display: flex; flex-direction: column; }
+.module { display: flex; flex-wrap: wrap; gap: 4px 24px; padding: 6px 0; border-top: 1px solid var(--row-line); font-size: 12px; font-variant-numeric: tabular-nums; }
+.module b { min-width: 120px; font-weight: 600; }
+.module small { color: var(--ink-3); font-size: 12px; }
+.module span:last-child { color: var(--ink-2); }
+
 /* Specifications: one line of label and value pairs. */
 .specs-line { flex-direction: row; flex-wrap: wrap; align-items: baseline; gap: 6px 24px; padding: 12px 16px; }
 .specs-line dl { flex: 1 1 auto; margin: 0; display: flex; flex-wrap: wrap; gap: 6px 24px; font-size: 12px; }
 .specs-line dl div { display: flex; gap: 5px; }
 .specs-line dt { color: var(--ink-3); }
 .specs-line dd { margin: 0; font-variant-numeric: tabular-nums; }
-
-/* Memory breakdown: label and explanation, size and share, a bar on the installed total. */
-.usage { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(60px, 140px); gap: 8px 16px; align-items: center; }
-.usage .group { grid-column: 1 / -1; display: flex; justify-content: space-between; margin-top: 6px; padding-bottom: 4px; border-bottom: 1px solid var(--border); color: var(--ink-2); font-weight: 600; font-size: 12px; }
-.usage .group:first-child { margin-top: 0; }
-.usage .what b { display: block; color: var(--ink-1); font-weight: 500; }
-.usage .what small { display: block; color: var(--ink-3); font-size: 11px; }
-.usage .size { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.usage .size b { color: var(--ink-1); font-weight: 600; }
-.usage .size small { color: var(--ink-3); }
-/* Memory Windows can hand out right away is not "used": a neutral bar, not the accent. */
-.meter.idle { background: var(--control); }
-.meter.idle i { background: var(--ink-3); }
 
 /* Settings */
 .settings { display: flex; flex-direction: column; gap: 12px; padding: 0 16px 16px; width: 100%; max-width: 720px; margin-inline: auto; }

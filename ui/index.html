@@ -262,35 +262,85 @@
       </section>
     </section>
 
-    <!-- Memory -->
+    <!-- Memory: the Processor and Graphics layout. Whether it is short of memory and why, four
+         readings, the secondary ones, paging to disk second by second, where every gigabyte goes,
+         programs with their growth, the installed modules, specifications. -->
     <section class="page detail" id="page-memory" aria-label="Memory" hidden>
-      <section class="card span-all">
-        <div class="card-head"><h2>Memory</h2><span class="sub" id="p-mem-sub"></span></div>
-        <div class="figures">
-          <div class="fig"><span class="label">In use</span><span class="value"><b id="p-ram-used">–</b><i>GB</i></span></div>
-          <div class="fig"><span class="label">Available</span><span class="value"><b id="p-ram-free">–</b><i>GB</i></span></div>
-          <div class="fig"><span class="label">Committed</span><span class="value"><b id="p-ram-commit">–</b><i id="p-ram-commit-of">GB</i></span></div>
-          <div class="fig"><span class="label">File cache</span><span class="value"><b id="p-ram-cached">–</b><i>GB</i></span></div>
+      <section class="card span-all status-card" id="mem-status-card">
+        <div class="card-head"><h2>Memory</h2><span class="sub" id="mem-head-sub"></span></div>
+        <div class="status normal" id="mem-status">
+          <span class="status-icon" aria-hidden="true"></span>
+          <b id="mem-verdict">–</b>
+          <span class="why" id="mem-why"></span>
         </div>
       </section>
-      <section class="card span-2">
-        <h3>Where the memory goes</h3>
-        <p class="hint">Every byte of the installed memory, including what Task Manager does not show.</p>
-        <div class="usage" id="mem-usage"></div>
+
+      <div class="kpis span-all" id="mem-kpis"></div>
+
+      <section class="card span-all secondary-line" aria-label="Other readings"><dl id="mem-secondary"></dl></section>
+
+      <section class="card span-all held-card" aria-labelledby="paging-title">
+        <div class="head-wrap">
+          <h2 id="paging-title">Paging to disk</h2>
+          <span class="sub">Last 2 minutes, one mark per second</span>
+          <span class="held-at" id="paging-at"></span>
+        </div>
+        <div class="held-strip" id="paging-strip" role="img"></div>
+        <div class="held-axis" aria-hidden="true"><span>2 min ago</span><span>1 min ago</span><span>now</span></div>
+        <div class="held-legend paging-legend" aria-hidden="true">
+          <span><i class="swatch"></i>None</span>
+          <span><i class="swatch power"></i>Reading from disk</span>
+          <span><i class="swatch heat"></i>Reading back memory while it is short</span>
+        </div>
+        <p class="hint">Some reading is normal: programs load their files that way. It only matters when memory is short too.</p>
       </section>
-      <section class="card">
-        <h3>Largest programs</h3>
-        <p class="hint">Private memory, as in Task Manager. Together they make the "Programs" line.</p>
-        <table class="table"><tbody id="top-ram"></tbody></table>
+
+      <section class="card span-all parts-card" aria-labelledby="parts-title">
+        <div class="head-wrap"><h2 id="parts-title">Where it goes</h2><span class="sub">Every gigabyte installed. Click a part to read what it is.</span></div>
+        <div class="brackets" aria-hidden="true"><span id="bracket-used"></span><span id="bracket-avail"></span></div>
+        <div class="parts" id="mem-parts" role="group" aria-label="Parts of the installed memory"></div>
+        <div class="parts-legend" id="mem-legend"></div>
+        <div class="part-detail">
+          <p><b id="part-name"></b> <span id="part-size"></span></p>
+          <p id="part-text"></p>
+          <dl id="part-subs"></dl>
+        </div>
       </section>
-      <section class="card span-2"><h3>In use</h3><canvas class="chart" data-series="ram" role="img" aria-label="Memory in use"></canvas></section>
-      <section class="card"><h3>Committed</h3><canvas class="chart" data-series="commit" data-fmt="gib" data-max="commit" role="img" aria-label="Committed memory"></canvas></section>
-      <section class="card span-all">
-        <h3>Installed modules</h3>
-        <table class="table">
-          <thead><tr><th>Slot</th><th>Size</th><th>Type</th><th>Speed</th><th>Maker</th><th>Part number</th></tr></thead>
-          <tbody id="modules"></tbody>
+
+      <section class="card span-all programs-card" id="mem-programs-card" aria-labelledby="mem-programs-title">
+        <div class="head-wrap">
+          <h2 id="mem-programs-title">Programs</h2>
+          <span class="sub" id="mem-prog-hint"></span>
+          <div class="controls">
+            <span class="segmented" role="radiogroup" aria-label="Show programs">
+              <label><input type="radio" name="mem-show" value="all" checked><span>All</span></label>
+              <label><input type="radio" name="mem-show" value="growing"><span>Growing</span></label>
+            </span>
+            <input type="search" class="search" id="mem-prog-filter" placeholder="Filter programs" aria-label="Filter programs by name" autocomplete="off" spellcheck="false">
+          </div>
+        </div>
+        <table class="table prog-table" id="mem-prog-table">
+          <thead><tr>
+            <th aria-sort="none"><button type="button" data-key="name" data-first="asc">Program<span aria-hidden="true"></span></button></th>
+            <th class="num" aria-sort="none"><button type="button" data-key="count" data-first="desc">Instances<span aria-hidden="true"></span></button></th>
+            <th aria-sort="descending"><button type="button" data-key="mem" data-first="desc">Memory (MB)<span aria-hidden="true">↓</span></button></th>
+            <th class="num" aria-sort="none"><button type="button" data-key="growth" data-first="desc">Growth (MB, 2 min)<span aria-hidden="true"></span></button></th>
+          </tr></thead>
+          <tbody id="mem-prog-rows"></tbody>
         </table>
+        <p class="hint" id="mem-prog-empty" hidden></p>
+        <p class="hint">Memory: private memory in use, as in Task Manager's Memory column. Instances of one program are added together. Growth: change over the last 2 minutes; it shows – until the page has been open that long.</p>
+      </section>
+
+      <section class="card span-all modules-card" aria-labelledby="modules-title">
+        <h2 id="modules-title">Installed modules</h2>
+        <div id="modules"></div>
+        <p class="hint" id="modules-note" hidden></p>
+      </section>
+
+      <section class="card span-all specs-line" aria-labelledby="mem-specs-title">
+        <h2 id="mem-specs-title">Specifications</h2>
+        <dl id="mem-specs"></dl>
       </section>
     </section>
 
