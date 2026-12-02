@@ -105,10 +105,13 @@ release notes in a Markdown file outside the repository:
 powershell -ExecutionPolicy Bypass -File .\scripts\release.ps1 -Pfx <key file> -Notes <notes file>
 ```
 
-It builds the setup, signs it (`scripts\sign-release.ps1`), tags `v<version>`, publishes the
-release with `Corelume_<version>_x64-setup.exe`, its `.sig` and the PawnIO source archives, and
-keeps the released commit as the branch `release/<version>`. `-DryRun` builds and signs without
-publishing.
+The same script, with the same steps, publishes ShojiScreens and deskfolds releases. It builds
+the setup without the paths of your PC and stops if `corelume.exe` still holds one. It signs the
+setup (`scripts\sign-release.ps1`). Then, on GitHub, it tags `v<version>`, publishes the release
+with `Corelume_<version>_x64-setup.exe`, its `.sig` and the PawnIO source archives, and keeps the
+released commit as the branch `release/<version>`. Nothing is pushed from your PC: the commit
+already passed the pre-push tests on its way to `main`. `-DryRun` builds, checks and signs
+without publishing.
 
 ## License
 
