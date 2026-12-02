@@ -10,7 +10,7 @@ const rootStyle = getComputedStyle(document.documentElement);
 const token = name => rootStyle.getPropertyValue(name).trim();
 const C = {};
 function readTokens() {
-  Object.assign(C, { accent: token('--accent'), grid: token('--grid'), axis: token('--axis'), ink3: token('--ink-3'), surface: token('--surface') });
+  Object.assign(C, { accent: token('--accent'), warning: token('--warning'), grid: token('--grid'), axis: token('--axis'), ink3: token('--ink-3'), surface: token('--surface') });
 }
 readTokens();
 
@@ -88,8 +88,9 @@ function hexAlpha(hex, a) {
 // max: a number, 'auto' (rounded up from the data) or a function returning one.
 // min: the bottom of the scale, a number or a function (sparklines fitted to their data).
 // bare: a sparkline, with no axes, labels or hover.
-function chart(canvas, key, { max = 100, min = 0, fmt = pct, bare = false } = {}) {
-  const c = { el: canvas, ctx: canvas.getContext('2d'), key, max, min, fmt, bare, hover: null };
+// tone: '' (the accent), 'light' (the second series of a pair: write, upload) or 'warning'.
+function chart(canvas, key, { max = 100, min = 0, fmt = pct, bare = false, tone = '' } = {}) {
+  const c = { el: canvas, ctx: canvas.getContext('2d'), key, max, min, fmt, bare, tone, hover: null };
   if (!bare) {
     canvas.addEventListener('pointermove', e => { c.hover = { x: e.offsetX, cx: e.clientX, cy: e.clientY }; draw(c); });
     canvas.addEventListener('pointerleave', () => { c.hover = null; $('tip').hidden = true; draw(c); });
@@ -154,9 +155,11 @@ function draw(c) {
     else runs.push([i]);
   });
   if (!runs.length) return;
+  const ink = c.tone === 'warning' ? C.warning : C.accent;
+  const stroke = c.tone === 'light' ? hexAlpha(ink, 0.6) : ink;
   const wash = ctx.createLinearGradient(0, T, 0, T + ph);
-  wash.addColorStop(0, hexAlpha(C.accent, 0.22));
-  wash.addColorStop(1, hexAlpha(C.accent, 0.02));
+  wash.addColorStop(0, hexAlpha(ink, c.tone === 'light' ? 0.1 : 0.22));
+  wash.addColorStop(1, hexAlpha(ink, 0.02));
   ctx.lineJoin = ctx.lineCap = 'round';
   for (const run of runs) {
     const trace = () => run.forEach((i, k) => (k ? ctx.lineTo(x(i), y(data[i])) : ctx.moveTo(x(i), y(data[i]))));
@@ -170,7 +173,7 @@ function draw(c) {
     ctx.beginPath();
     trace();
     ctx.lineWidth = 2;
-    ctx.strokeStyle = C.accent;
+    ctx.strokeStyle = stroke;
     ctx.stroke();
   }
 
@@ -193,7 +196,7 @@ function draw(c) {
   if (data[i] == null) return;
   ctx.beginPath();
   ctx.arc(x(i), y(data[i]), c.bare ? 3 : 4, 0, Math.PI * 2);
-  ctx.fillStyle = C.accent;
+  ctx.fillStyle = stroke;
   ctx.lineWidth = 2;
   ctx.strokeStyle = C.surface;
   ctx.fill();

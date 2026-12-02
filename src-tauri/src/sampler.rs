@@ -1,10 +1,11 @@
 //! Gathers every source into one `Sample` per tick, plus the static `Info` sent once.
 
-use crate::win::{clock::Clock, cpu_temp, gpu, gpu_use, memory, net, topology};
+use crate::win::{clock::Clock, cpu_temp, disk, gpu, gpu_use, memory, net, topology};
 use serde::Serialize;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use sysinfo::{DiskKind, DiskRefreshKind, Disks, ProcessRefreshKind, ProcessesToUpdate, System};
 
 /// What does not change while Corelume runs. Each `*_error` says why a source is missing.
@@ -59,7 +60,9 @@ pub struct Sample {
     pub net_rx: u64,
     pub net_tx: u64,
     pub adapters: Vec<AdapterSample>,
+    /// Volumes, then the physical drives under them.
     pub disks: Vec<DiskSample>,
+    pub drives: Vec<disk::DriveSample>,
     pub gpu: Option<gpu::GpuSample>,
     /// Extra data for the page open in the main window, absent from the history.
     pub detail: Option<Detail>,
@@ -68,10 +71,19 @@ pub struct Sample {
 #[derive(Serialize, Clone)]
 pub struct AdapterSample {
     pub name: String,
+    /// "Ethernet", "Wi-Fi" or "".
+    pub kind: &'static str,
+    /// Bytes per second.
     pub down: u64,
     pub up: u64,
+    /// Bytes since the adapter came up.
     pub rx: u64,
     pub tx: u64,
+    /// Packets with errors or dropped in the last second.
+    pub errors: u64,
+    pub link_bps: u64,
+    /// The fastest link this wired adapter ever had; none for Wi-Fi, whose speed always moves.
+    pub usual_bps: Option<u64>,
 }
 
 #[derive(Serialize, Clone)]
@@ -102,6 +114,14 @@ pub struct Detail {
     pub memory: Option<memory::Breakdown>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub adapters: Option<Vec<net::Details>>,
+    /// Network page: programs holding open connections.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub net_programs: Option<Vec<NetProc>>,
+    /// Disks page: what each drive is, and the programs reading and writing the drives.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drives: Option<Vec<disk::DriveInfo>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disk_programs: Option<Vec<IoProc>>,
     /// Graphics page: every program using the graphics card, and the card's engine loads.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gpu_programs: Option<Vec<GpuProc>>,
@@ -118,6 +138,22 @@ pub struct GpuProc {
     pub engines: gpu_use::Engines,
     /// Dedicated video memory, bytes.
     pub mem: u64,
+}
+
+/// A program's reads from and writes to the drives, its instances added together, in bytes per second.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct IoProc {
+    pub name: String,
+    pub read: u64,
+    pub write: u64,
+}
+
+/// A program's open connections to other machines, its instances added together.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct NetProc {
+    pub name: String,
+    pub count: u32,
+    pub connections: u32,
 }
 
 /// Processes grouped by executable name, like Task Manager's app rows.
@@ -138,8 +174,7 @@ pub struct Sampler {
     clock: Option<Clock>,
     readings: Option<Arc<Mutex<cpu_temp::Readings>>>,
     gpu: Option<gpu::Gpu>,
-    net_prev: HashMap<u64, (String, u64, u64)>,
-    net_totals: HashMap<u64, (u64, u64)>,
+    net_prev: HashMap<u64, net::Counter>,
     at: Instant,
     net_rx: u64,
     net_tx: u64,
@@ -149,6 +184,14 @@ pub struct Sampler {
     paging: Option<memory::Paging>,
     /// Opened the first time the Graphics page is shown.
     gpu_use: Option<gpu_use::GpuUse>,
+    drive_activity: Option<disk::Activity>,
+    /// When the drives were last described, which disk numbers, and what they are.
+    drive_info: Option<(Instant, Vec<u32>, Vec<disk::DriveInfo>)>,
+    /// Each process's disk bytes at the last tick on the Disks page.
+    disk_bytes: HashMap<u32, (u64, u64)>,
+    /// Wired adapter name → its fastest link in bit/s, kept in `links_file`.
+    links: HashMap<String, u64>,
+    links_file: Option<PathBuf>,
 }
 
 impl Sampler {
@@ -188,7 +231,6 @@ impl Sampler {
             readings,
             gpu,
             net_prev: net::counters(),
-            net_totals: HashMap::new(),
             at: Instant::now(),
             net_rx: 0,
             net_tx: 0,
@@ -196,8 +238,33 @@ impl Sampler {
             mem_counters: None,
             paging: memory::Paging::new(),
             gpu_use: None,
+            drive_activity: disk::Activity::new(),
+            drive_info: None,
+            disk_bytes: HashMap::new(),
+            links: HashMap::new(),
+            links_file: None,
         };
         Ok((sampler, info))
+    }
+
+    /// Remembers each wired adapter's fastest link in `path`, so a link that comes up slower
+    /// (a worn cable, a port that renegotiated) shows against its usual speed, even after a restart.
+    pub fn remember_links(&mut self, path: Option<PathBuf>) {
+        self.links = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default();
+        self.links_file = path;
+    }
+
+    // shortcut: the fastest link ever seen is the usual one, so moving to a slower router keeps
+    // the warning until links.json is deleted; keep the most frequent speed if users hit that.
+    fn usual_link(&mut self, name: &str, bps: u64) -> u64 {
+        let usual = self.links.entry(name.to_string()).or_default();
+        if bps > *usual {
+            *usual = bps;
+            if let (Some(path), Ok(json)) = (&self.links_file, serde_json::to_string(&self.links)) {
+                let _ = std::fs::write(path, json);
+            }
+        }
+        self.links[name]
     }
 
     /// `page` is the page open in the main window ("" when it is closed); it decides the `detail`.
@@ -210,12 +277,20 @@ impl Sampler {
 
         let now = net::counters();
         let mut adapters = Vec::new();
-        for (luid, (name, i, o)) in &now {
-            if let Some((_, pi, po)) = self.net_prev.get(luid) {
-                let (rx, tx) = (i.saturating_sub(*pi), o.saturating_sub(*po));
-                let total = self.net_totals.entry(*luid).or_default();
-                *total = (total.0 + rx, total.1 + tx);
-                adapters.push(AdapterSample { name: name.clone(), down: per_sec(rx), up: per_sec(tx), rx: total.0, tx: total.1 });
+        for (luid, c) in &now {
+            if let Some(p) = self.net_prev.get(luid).map(|p| (p.rx, p.tx, p.errors)) {
+                let usual_bps = (c.kind == "Ethernet" && c.link_bps > 0).then(|| self.usual_link(&c.name, c.link_bps));
+                adapters.push(AdapterSample {
+                    name: c.name.clone(),
+                    kind: c.kind,
+                    down: per_sec(c.rx.saturating_sub(p.0)),
+                    up: per_sec(c.tx.saturating_sub(p.1)),
+                    rx: c.rx,
+                    tx: c.tx,
+                    errors: c.errors.saturating_sub(p.2),
+                    link_bps: c.link_bps,
+                    usual_bps,
+                });
             }
         }
         adapters.sort_by(|a, b| a.name.cmp(&b.name));
@@ -251,6 +326,7 @@ impl Sampler {
         });
         let mut disks = disks;
         disks.sort_by(|a, b| a.mount.cmp(&b.mount));
+        let drives = self.drive_activity.as_mut().map_or_else(Vec::new, disk::Activity::read);
 
         let detail = match page {
             "cpu" => Some(Detail { programs: Some(top(self.processes(), usize::MAX, |p| p.cpu)), ..Detail::default() }),
@@ -276,7 +352,19 @@ impl Sampler {
                     ..Detail::default()
                 })
             }
-            "network" => Some(Detail { adapters: Some(net::details(&luids)), ..Detail::default() }),
+            "network" => Some(Detail { adapters: Some(net::details(&luids)), net_programs: Some(self.net_programs()), ..Detail::default() }),
+            "disks" => {
+                let numbers: Vec<u32> = drives.iter().map(|d| d.disk).collect();
+                let stale = self.drive_info.as_ref().is_none_or(|(at, known, _)| at.elapsed() > Duration::from_secs(60) || *known != numbers);
+                if stale {
+                    self.drive_info = Some((Instant::now(), numbers.clone(), disk::info(&numbers)));
+                }
+                Some(Detail {
+                    drives: self.drive_info.as_ref().map(|(_, _, list)| list.clone()),
+                    disk_programs: self.disk_programs(secs),
+                    ..Detail::default()
+                })
+            }
             "gpu" => {
                 if self.gpu_use.is_none() {
                     self.gpu_use = gpu_use::GpuUse::new();
@@ -286,6 +374,10 @@ impl Sampler {
             }
             _ => None,
         };
+        if page != "disks" {
+            // Rates need two ticks in a row on the page: start over when it opens again.
+            self.disk_bytes.clear();
+        }
 
         let r = self.readings.as_ref().and_then(|t| t.lock().ok().map(|t| t.clone())).unwrap_or_default();
         let commit = memory::commit_and_cache();
@@ -315,6 +407,7 @@ impl Sampler {
             net_tx: self.net_tx,
             adapters,
             disks,
+            drives,
             gpu: self.gpu.as_ref().and_then(gpu::Gpu::read),
             detail,
         }
@@ -337,6 +430,46 @@ impl Sampler {
 }
 
 impl Sampler {
+    /// Each program's drive reads and writes since the last tick, in bytes per second, all
+    /// drives together: Windows does not split them by drive. None without admin, and on the
+    /// first tick on the page, which only sets the starting point.
+    fn disk_programs(&mut self, secs: f64) -> Option<Vec<IoProc>> {
+        let now = disk::process_disk_bytes()?;
+        let prev = std::mem::replace(&mut self.disk_bytes, now);
+        if prev.is_empty() {
+            return None;
+        }
+        self.sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+        let mut by_name: HashMap<String, IoProc> = HashMap::new();
+        for (pid, &(read, written)) in &self.disk_bytes {
+            // A process id reused by a new process starts below the old totals: skip it this tick.
+            let Some(&(r0, w0)) = prev.get(pid).filter(|(r0, w0)| read >= *r0 && written >= *w0) else { continue };
+            if read == r0 && written == w0 {
+                continue;
+            }
+            let Some(p) = self.sys.process(sysinfo::Pid::from_u32(*pid)) else { continue };
+            let name = p.name().to_string_lossy().into_owned();
+            let e = by_name.entry(name.clone()).or_insert(IoProc { name, read: 0, write: 0 });
+            e.read += ((read - r0) as f64 / secs) as u64;
+            e.write += ((written - w0) as f64 / secs) as u64;
+        }
+        Some(by_name.into_values().collect())
+    }
+
+    /// Programs holding open connections to other machines, with their instance count.
+    fn net_programs(&mut self) -> Vec<NetProc> {
+        let conns = net::connections();
+        self.sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+        let mut by_name: HashMap<String, NetProc> = HashMap::new();
+        for (pid, p) in self.sys.processes() {
+            let name = p.name().to_string_lossy().into_owned();
+            let e = by_name.entry(name.clone()).or_insert(NetProc { name, count: 0, connections: 0 });
+            e.count += 1;
+            e.connections += conns.get(&pid.as_u32()).copied().unwrap_or(0);
+        }
+        by_name.into_values().filter(|p| p.connections > 0).collect()
+    }
+
     /// Names the processes using the card and adds up the instances of one program.
     fn gpu_programs(&mut self, procs: Vec<gpu_use::ProcUse>) -> Vec<GpuProc> {
         self.sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
@@ -369,9 +502,9 @@ fn top(mut procs: Vec<Proc>, n: usize, key: impl Fn(&Proc) -> f32) -> Vec<Proc> 
 /// Bytes moved between two counter snapshots. Only adapters present in both count, and a
 /// counter that went backwards (adapter reset) counts as zero, so a Wi-Fi link coming up
 /// never shows its whole since-boot total as one giant spike.
-fn net_delta(prev: &HashMap<u64, (String, u64, u64)>, now: &HashMap<u64, (String, u64, u64)>) -> (u64, u64) {
+fn net_delta(prev: &HashMap<u64, net::Counter>, now: &HashMap<u64, net::Counter>) -> (u64, u64) {
     now.iter()
-        .filter_map(|(id, (_, i, o))| prev.get(id).map(|(_, pi, po)| (i.saturating_sub(*pi), o.saturating_sub(*po))))
+        .filter_map(|(id, c)| prev.get(id).map(|p| (c.rx.saturating_sub(p.rx), c.tx.saturating_sub(p.tx))))
         .fold((0, 0), |(a, b), (i, o)| (a + i, b + o))
 }
 
@@ -386,8 +519,8 @@ fn clean_cpu_name(brand: &str) -> String {
 mod tests {
     use super::*;
 
-    fn snap(rows: &[(u64, u64, u64)]) -> HashMap<u64, (String, u64, u64)> {
-        rows.iter().map(|&(id, i, o)| (id, (format!("if{id}"), i, o))).collect()
+    fn snap(rows: &[(u64, u64, u64)]) -> HashMap<u64, net::Counter> {
+        rows.iter().map(|&(id, rx, tx)| (id, net::Counter { name: format!("if{id}"), rx, tx, errors: 0, link_bps: 0, kind: "" })).collect()
     }
 
     #[test]
@@ -452,8 +585,34 @@ mod tests {
         let mut gp = gd.gpu_programs.unwrap();
         gp.sort_by_key(|p| std::cmp::Reverse(p.mem));
         println!("{} gpu programs: {:?}", gp.len(), gp.iter().take(6).map(|p| (&p.name, p.count, p.mem >> 20, p.engines.d3, p.engines.decode)).collect::<Vec<_>>());
-        let net = sampler.tick("network").detail.unwrap().adapters.unwrap();
-        println!("adapters {:?}", net.iter().map(|a| (&a.name, &a.description, a.link_bps, &a.ips)).collect::<Vec<_>>());
+        let nd = sampler.tick("network");
+        let detail = nd.detail.unwrap();
+        for a in detail.adapters.unwrap() {
+            println!("adapter {:?} {:?} link {} ips {:?} gateways {:?} dns {:?} metric {}", a.name, a.description, a.link_bps, a.ips, a.gateways, a.dns, a.metric);
+        }
+        for a in &nd.adapters {
+            println!("net sample {:?} kind {} errors {} link {} usual {:?} rx {} MB", a.name, a.kind, a.errors, a.link_bps, a.usual_bps, a.rx >> 20);
+        }
+        let mut np = detail.net_programs.unwrap();
+        np.sort_by_key(|p| std::cmp::Reverse(p.connections));
+        println!("{} net programs: {:?}", np.len(), np.iter().take(8).map(|p| (&p.name, p.count, p.connections)).collect::<Vec<_>>());
+        sampler.tick("disks");
+        std::thread::sleep(std::time::Duration::from_millis(1000));
+        let at = std::time::Instant::now();
+        let ds = sampler.tick("disks");
+        println!("disks page tick {:?}", at.elapsed());
+        for d in &ds.drives {
+            println!("drive {} {:?} active {:.1} % resp {:.2} ms r {} w {} q {}", d.disk, d.mounts, d.active, d.response_ms, d.read, d.write, d.queue);
+        }
+        let dd = ds.detail.unwrap();
+        println!("drive info {:?}", dd.drives);
+        match dd.disk_programs {
+            Some(mut dp) => {
+                dp.sort_by_key(|p| std::cmp::Reverse(p.read + p.write));
+                println!("{} disk programs: {:?}", dp.len(), dp.iter().take(6).map(|p| (&p.name, p.read, p.write)).collect::<Vec<_>>());
+            }
+            None => println!("disk programs need admin (elevated: {})", crate::win::tasks::is_elevated()),
+        }
         assert!(!info.cores.is_empty());
         assert_eq!(s.threads.len(), info.cores.iter().map(|c| c.threads.len()).sum::<usize>());
     }

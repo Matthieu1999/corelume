@@ -102,6 +102,8 @@ function setup(i) {
   buildCpuPage(i.cores);
   buildGpuPage();
   buildMemPage();
+  buildDiskPage();
+  buildNetPage();
   specs('about', [['Version', i.version], ['Running as administrator', i.elevated ? 'Yes' : 'No'],
     ['CPU temperatures and power', i.temp_error || 'Available'], ['Graphics', i.gpu_error || 'NVIDIA, through the driver (NVML)']]);
 }
@@ -182,6 +184,8 @@ function recordAll(s) {
   recordCpu(s);
   recordGpu(s);
   recordMem(s);
+  recordDisk(s);
+  recordNet(s);
 }
 
 // A reading card, shared by the Processor and Graphics pages.
@@ -207,7 +211,7 @@ function kpiCard(root, label) {
   card.setAttribute('aria-label', label);
   card.append(head, value, gauge, scale, note, spark, mm);
   root.append(card);
-  return { sub, state, v, unit, zone, fill, extra, tick, scale, lo, tickLabel, hi, note, mm, spark };
+  return { sub, state, v, unit, gauge, zone, fill, extra, tick, scale, lo, tickLabel, hi, note, mm, spark };
 }
 
 function buildCpuPage(cores) {
@@ -304,7 +308,10 @@ function setKpi(k, d) {
     k.state.className = 'state ' + d.state[0];
     k.state.textContent = d.state[1];
   }
-  k.fill.className = 'fill' + (d.state ? ' ' + d.state[0] : '');
+  // tone colours the bar without a badge: 'warning', or 'light' for the second of a pair.
+  k.fill.className = 'fill' + (d.state ? ' ' + d.state[0] : d.tone ? ' ' + d.tone : '');
+  // noBar: a reading without a known maximum (disk rates) shows no bar.
+  k.gauge.hidden = k.scale.hidden = !!d.noBar;
   k.fill.style.width = Math.max(0, Math.min(100, d.pct || 0)).toFixed(1) + '%';
   k.extra.hidden = !d.extra;
   if (d.extra) {
@@ -1129,87 +1136,492 @@ function renderMemory(s) {
   ].filter(([, v]) => v).map(([k, v]) => pair(k, v)));
 }
 
-// Disks and Network pages: one card per drive or adapter, rebuilt when the set changes.
-function cardList(root, items, keyOf, build) {
-  const key = items.map(keyOf).join('|');
+// ---------- shared by the Disks and Network pages ----------
+
+// A row of radio buttons in a segmented control, rebuilt only when its choices change.
+function segments(root, name, items, current, onPick) {
+  const key = items.map(([v, label]) => v + '=' + label).join('|');
   if (root.dataset.key !== key) {
     root.dataset.key = key;
-    root.replaceChildren(...items.map(build));
-    if (!items.length) root.append(el('p', 'hint', 'Nothing to show.'));
-    bindCharts(root);
+    root.replaceChildren(...items.map(([value, label]) => {
+      const l = el('label'), input = el('input');
+      input.type = 'radio';
+      input.name = name;
+      input.value = value;
+      input.addEventListener('change', () => onPick(value));
+      l.append(input, el('span', null, label));
+      return l;
+    }));
   }
-  return new Map([...root.children].map(c => [c.dataset.key, c]));
+  for (const input of root.querySelectorAll('input')) input.checked = input.value === String(current);
 }
 
-function ioColumn(label, series, cls) {
-  const col = el('div');
-  col.innerHTML = `<div class="fig"><span class="label">${label}</span><span class="value"><b class="${cls}">–</b><i class="${cls}-unit">B/s</i></span></div>`;
-  const canvas = el('canvas', 'chart');
-  canvas.dataset.series = series;
-  canvas.dataset.fmt = 'rate';
-  canvas.dataset.max = 'auto';
-  canvas.setAttribute('role', 'img');
-  canvas.setAttribute('aria-label', label + ' over the last 2 minutes');
-  col.append(canvas);
-  return col;
+// A 2-minute strip of one mark per second, read by hovering: `kind(i)` names a cell's class.
+function stripCells(strip, view, redraw) {
+  strip.replaceChildren(...Array.from({ length: HISTORY }, () => el('i')));
+  strip.addEventListener('pointermove', e => {
+    const r = strip.getBoundingClientRect();
+    const i = Math.max(0, Math.min(HISTORY - 1, Math.floor((e.clientX - r.left) / r.width * HISTORY)));
+    if (i !== view.hover) { view.hover = i; redraw(); }
+  });
+  strip.addEventListener('pointerleave', () => { view.hover = null; redraw(); });
 }
 
-function setRate(card, cls, value) {
-  const [v, unit] = rate(value);
-  card.querySelector('.' + cls).textContent = v;
-  card.querySelector('.' + cls + '-unit').textContent = unit;
+function paintStrip(strip, view, length, kind) {
+  const off = HISTORY - length;
+  const cells = strip.children;
+  for (let c = 0; c < HISTORY; c++) cells[c].className = (c < off ? 'empty' : kind(c - off)) + (view.hover === c ? ' at' : '');
+  return view.hover == null ? length - 1 : view.hover - off;
+}
+
+// The time a strip's readout describes: "Now" or "12 s ago".
+const agoText = (view, i, length) => (view.hover == null || i === length - 1 ? 'Now' : (length - 1 - i) + ' s ago');
+
+// ---------- Disks page: built once, filled by renderDisks ----------
+
+// The page's controls: the drive the readings follow ('all' or a disk number), the Drives
+// table's chip and order, the programs' order, and the Busy strip's hovered second.
+const diskView = { drive: 'all', chip: 'all', sort: { key: 'name', dir: 'asc' }, prog: { key: 'total', dir: 'desc' }, hover: null, busiest: null };
+let diskKpis = null;
+let lastDriveInfo = null;
+let lastDiskPrograms = null;
+let lastDriveRows = [];
+const DISK_PROGRAM_ROWS = 6;
+const mbs = b => (b / 1e6).toFixed(1);
+const gbWhole = b => Math.round(b / GIB).toLocaleString('en-US');
+const tb = b => (b >= 1024 * GIB ? (b / 1024 / GIB).toFixed(1) + ' TB' : Math.round(b / GIB) + ' GB');
+const usedOf = v => (v.total ? 1 - v.free / v.total : 0);
+// Response times count as slow above 20 ms on an SSD, 50 ms on a hard drive.
+const slowWords = r => (r.slowMs === 50 ? 'a hard drive' : 'an SSD');
+
+// Series only this page charts: each drive's activity, and the reads and writes of all drives.
+function recordDisk(s) {
+  for (const d of s.drives) {
+    add('drive-active:' + d.disk, d.active);
+    add('drive-resp:' + d.disk, d.response_ms);
+    add('drive-read:' + d.disk, d.read);
+    add('drive-write:' + d.disk, d.write);
+  }
+  add('drives-read', s.drives.length ? s.drives.reduce((a, d) => a + d.read, 0) : null);
+  add('drives-write', s.drives.length ? s.drives.reduce((a, d) => a + d.write, 0) : null);
+}
+
+// One row per physical drive: its live sample, what it is, and its volumes.
+function driveRows(s) {
+  const infoOf = new Map((lastDriveInfo || []).map(d => [d.disk, d]));
+  return s.drives.map(d => {
+    const i = infoOf.get(d.disk);
+    const vols = s.disks.filter(v => d.mounts.includes(v.mount));
+    const free = vols.reduce((a, v) => a + v.free, 0);
+    const volTotal = vols.reduce((a, v) => a + v.total, 0);
+    return {
+      ...d, vols, free, volTotal,
+      name: i?.model || 'Disk ' + d.disk,
+      bus: i?.bus || '',
+      health: i?.health || '',
+      size: i?.size || volTotal,
+      fullest: Math.max(0, ...vols.map(usedOf)),
+      slowMs: vols.some(v => v.kind === 'HDD') ? 50 : 20,
+      label: d.mounts.join(' ') || 'Disk ' + d.disk,
+    };
+  });
+}
+
+function buildDiskPage() {
+  if (diskKpis) return;
+  const root = $('disk-kpis');
+  diskKpis = { active: kpiCard(root, 'Active time'), resp: kpiCard(root, 'Response time'), read: kpiCard(root, 'Read'), write: kpiCard(root, 'Write'), respMax: 25, rwMax: 1 };
+  diskKpis.active.chart = chart(diskKpis.active.spark, '', { bare: true });
+  diskKpis.resp.chart = chart(diskKpis.resp.spark, '', { bare: true, max: () => diskKpis.respMax });
+  diskKpis.read.chart = chart(diskKpis.read.spark, 'drives-read', { bare: true, max: () => diskKpis.rwMax });
+  diskKpis.write.chart = chart(diskKpis.write.spark, 'drives-write', { bare: true, tone: 'light', max: () => diskKpis.rwMax });
+  stripCells($('busy-strip'), diskView, renderBusy);
+  // A click anywhere on a drive's row follows that drive; a second click goes back to all.
+  $('drive-rows').addEventListener('click', e => {
+    const row = e.target.closest('tr');
+    if (row) pickDrive(diskView.drive === Number(row.dataset.disk) ? 'all' : Number(row.dataset.disk));
+  });
+}
+
+// The busiest drive now; the one shown keeps its place until another is 5 points busier, so the
+// readings and the strip do not jump between idle drives.
+function busiestRow(rows) {
+  const top = rows.reduce((a, r) => (!a || r.active > a.active ? r : a), null);
+  const kept = rows.find(r => r.disk === diskView.busiest);
+  const pick = kept && top.active <= kept.active + 5 ? kept : top;
+  diskView.busiest = pick?.disk;
+  return pick;
+}
+
+function pickDrive(disk) {
+  diskView.drive = disk;
+  diskView.hover = null;
+  rerender();
+}
+
+// Health first, then space, then a slow or busy drive.
+function diskVerdict(rows) {
+  if (!rows.length) return ['normal', 'No drive activity to show', 'Windows did not give its drive counters.'];
+  const bad = rows.find(r => r.health === 'Unhealthy') || rows.find(r => r.health === 'Warning');
+  const vols = rows.flatMap(r => r.vols);
+  const full = vols.length ? vols.reduce((a, v) => (usedOf(v) > usedOf(a) ? v : a)) : null;
+  const lasting = (key, test) => { const a = line(key).slice(-5); return a.length === 5 && a.every(v => v != null && test(v)); };
+  const slow = rows.find(r => lasting('drive-resp:' + r.disk, v => v > r.slowMs));
+  const busy = rows.find(r => lasting('drive-active:' + r.disk, v => v > 90));
+  const busiest = rows.reduce((a, r) => (r.active > a.active ? r : a));
+  if (bad) {
+    return [bad.health === 'Unhealthy' ? 'heat' : 'full', `${bad.name}: ${bad.health}`,
+      `Windows reports ${bad.health === 'Unhealthy' ? 'a fault' : 'a warning'} for this drive. Back up what matters on ${bad.label} and check it with the maker’s tool.`];
+  }
+  if (full && usedOf(full) >= 0.97) return ['heat', `${full.mount} is almost full`, `${tb(full.free)} free of ${tb(full.total)}. Programs may fail to save on it.`];
+  if (full && usedOf(full) >= 0.9) return ['full', `${full.mount} is getting full`, `${tb(full.free)} free of ${tb(full.total)}.`];
+  if (slow) return ['full', `${slow.label} is slow to answer`, `Response time over ${slow.slowMs} ms for 5 s, slow for ${slowWords(slow)}.`];
+  if (busy) {
+    return ['power', `${busy.name} is busy`, (busy.read > busy.write ? 'Reading ' + mbs(busy.read) : 'Writing ' + mbs(busy.write))
+      + ` MB/s, ${Math.round(busy.active)} % active. That is normal during a copy: the drive is the limit right now.`];
+  }
+  const n = rows.length === 1 ? '1 drive' : rows.length + ' drives';
+  const healthy = rows.every(r => r.health === 'Healthy') ? (rows.length === 1 ? ', healthy' : ', all healthy') : '';
+  return ['normal', n + healthy, `${tb(vols.reduce((a, v) => a + v.free, 0))} free across them. Most active: ${busiest.label} at ${Math.round(busiest.active)} %.`];
+}
+
+function renderBusy() {
+  const r = lastDriveRows.find(x => x.disk === diskView.drive) || lastDriveRows.find(x => x.disk === diskView.busiest);
+  if (!r) return;
+  text('busy-title', `Busy · ${r.label} ${r.name}`);
+  const active = line('drive-active:' + r.disk), resp = line('drive-resp:' + r.disk);
+  const i = paintStrip($('busy-strip'), diskView, active.length, k => (active[k] == null ? 'empty' : resp[k] > r.slowMs ? 'hw' : active[k] > 90 ? 'busy' : ''));
+  const busy = active.filter(v => v > 90).length;
+  $('busy-strip').setAttribute('aria-label', `Busy seconds of ${r.label} in the last 2 minutes: ${busy} of ${active.length}`);
+  if (i < 0 || active[i] == null) { $('busy-at').replaceChildren(); return; }
+  const rd = line('drive-read:' + r.disk)[i], wr = line('drive-write:' + r.disk)[i];
+  $('busy-at').replaceChildren(el('b', null, agoText(diskView, i, active.length)),
+    ` ${Math.round(active[i])} % active · ${(resp[i] ?? 0).toFixed(1)} ms · read ${mbs(rd ?? 0)} · write ${mbs(wr ?? 0)} MB/s` + (diskView.hover == null ? ' · hover to read any second' : ''));
+}
+
+function renderDriveTable(rows) {
+  const types = [...new Set(rows.map(r => r.bus).filter(Boolean))];
+  if (diskView.chip !== 'all' && !types.includes(diskView.chip)) diskView.chip = 'all';
+  segments($('drive-chips'), 'drive-chip', [['all', 'All'], ...types.map(t => [t, t])], diskView.chip, v => { diskView.chip = v; rerender(); });
+  const { key, dir } = diskView.sort;
+  const value = { name: r => r.name.toLowerCase(), type: r => r.bus, health: r => r.health, used: r => r.fullest, size: r => r.size, free: r => r.free, active: r => r.active, read: r => r.read, write: r => r.write }[key];
+  const list = rows.filter(r => diskView.chip === 'all' || r.bus === diskView.chip)
+    .sort((a, b) => { const x = value(a), y = value(b); return (x < y ? -1 : x > y ? 1 : 0) * (dir === 'asc' ? 1 : -1); });
+  const largest = Math.max(1, ...rows.map(r => r.size));
+  $('drive-rows').replaceChildren(...list.map(r => {
+    const tr = el('tr', diskView.drive === r.disk ? 'on' : null);
+    tr.dataset.disk = r.disk;
+    const pick = el('button', 'row-pick', r.name);
+    pick.type = 'button';
+    pick.title = r.name;
+    pick.setAttribute('aria-pressed', diskView.drive === r.disk);
+    const name = el('td', 'name');
+    name.append(pick, el('small', null, r.vols.map(v => `${v.mount} ${v.label} · ${Math.round(usedOf(v) * 100)} % used`).join(' · ') || 'No volume'));
+    const health = el('td', 'health ' + (r.health === 'Unhealthy' ? 'serious' : r.health === 'Warning' ? 'warning' : r.health ? 'ok' : 'unknown'), r.health || 'Not reported');
+    // The bar's length is the drive's size against the largest; inside, its volumes' used and free space.
+    const cap = el('span', 'cap'), used = el('i', r.fullest >= 0.97 ? 'serious' : r.fullest >= 0.9 ? 'warning' : null), free = el('i', 'free');
+    cap.style.width = (r.size / largest * 100).toFixed(1) + '%';
+    used.style.flexGrow = r.volTotal - r.free;
+    free.style.flexGrow = r.free;
+    cap.append(used, free);
+    cap.title = `${tb(r.free)} free of ${tb(r.size)}`;
+    const space = el('td', 'space');
+    space.append(cap);
+    const freeCell = el('td', 'num free-cell' + (r.fullest >= 0.97 ? ' serious' : r.fullest >= 0.9 ? ' warning' : ''), gbWhole(r.free));
+    if (r.fullest >= 0.9) freeCell.title = 'Almost full';
+    tr.append(name, el('td', 'opt', r.bus || '–'), health, space, el('td', 'num opt', gbWhole(r.size)), freeCell,
+      el('td', 'num opt', Math.round(r.active)), el('td', 'num opt', mbs(r.read)), el('td', 'num opt', mbs(r.write)));
+    return tr;
+  }));
+}
+
+function renderDiskPrograms() {
+  const empty = $('disk-prog-empty');
+  const progs = lastDiskPrograms;
+  // Without the counters there is nothing to sort: the table steps aside for the explanation.
+  $('disk-prog-table').hidden = !progs;
+  if (!progs) {
+    $('disk-prog-rows').replaceChildren();
+    empty.hidden = false;
+    empty.textContent = info.elevated ? 'Measuring…'
+      : 'Run Corelume as administrator to see which programs read and write the drives: Windows keeps these counters for administrators only.';
+    return;
+  }
+  const { key, dir } = diskView.prog;
+  const value = { read: p => p.read, write: p => p.write, total: p => p.read + p.write }[key];
+  const cmp = key === 'name' ? (a, b) => programName(a).localeCompare(programName(b)) : (a, b) => value(a) - value(b);
+  const shown = progs.toSorted((a, b) => (dir === 'asc' ? 1 : -1) * cmp(a, b)).slice(0, DISK_PROGRAM_ROWS);
+  const top = Math.max(1, ...progs.map(p => p.read + p.write));
+  $('disk-prog-rows').replaceChildren(...shown.map(p => {
+    const name = el('td', 'name', programName(p));
+    name.title = programName(p);
+    const bar = el('span', 'rw-bar'), r = el('i'), w = el('i', 'light');
+    r.style.width = (p.read / top * 100).toFixed(1) + '%';
+    w.style.width = (p.write / top * 100).toFixed(1) + '%';
+    bar.append(r, w);
+    const both = el('td');
+    both.append(bar);
+    const tr = el('tr');
+    tr.append(name, el('td', 'num', mbs(p.read)), el('td', 'num', mbs(p.write)), both);
+    return tr;
+  }));
+  empty.hidden = progs.length > 0;
+  if (!progs.length) empty.textContent = 'No program is reading or writing the drives right now.';
 }
 
 function renderDisks(s) {
-  const cards = cardList($('page-disks'), s.disks, d => d.mount, d => {
-    const card = el('section', 'card span-all');
-    card.dataset.key = d.mount;
-    card.innerHTML = `<div class="card-head"><h2></h2><span class="sub"></span></div>
-      <div class="meter-row"><div class="meter-label"><span>Space used</span><span class="free"></span></div>
-      <div class="meter" role="meter" aria-label="Space used"><i></i></div></div>`;
-    card.querySelector('h2').textContent = d.mount + (d.label ? ' ' + d.label : '');
-    card.querySelector('.sub').textContent = [d.kind, d.fs, d.removable ? 'Removable' : ''].filter(Boolean).join(' · ');
-    const cols = el('div', 'net-cols');
-    cols.append(ioColumn('Read', 'read:' + d.mount, 'rd'), ioColumn('Write', 'write:' + d.mount, 'wr'));
-    card.append(cols);
-    return card;
-  });
-  for (const d of s.disks) {
-    const card = cards.get(d.mount);
-    const used = d.total ? (1 - d.free / d.total) * 100 : 0;
-    card.querySelector('.free').innerHTML = `<b>${bytes(d.free)}</b> free of ${bytes(d.total)}`;
-    card.querySelector('.meter i').style.width = used.toFixed(1) + '%';
-    card.querySelector('.meter').setAttribute('aria-valuenow', Math.round(used));
-    setRate(card, 'rd', d.read);
-    setRate(card, 'wr', d.write);
-  }
+  if (s.detail?.drives) lastDriveInfo = s.detail.drives;
+  if (s.detail && 'drives' in s.detail) lastDiskPrograms = s.detail.disk_programs ?? null;
+  const rows = driveRows(s);
+  lastDriveRows = rows;
+  if (diskView.drive !== 'all' && !rows.some(r => r.disk === diskView.drive)) diskView.drive = 'all';
+  const sel = rows.find(r => r.disk === diskView.drive);
+  const vols = rows.flatMap(r => r.vols);
+  const total = rows.reduce((a, r) => a + r.size, 0);
+  text('disk-head-sub', [rows.length && (rows.length === 1 ? '1 drive' : rows.length + ' drives'), total && tb(total), vols.length && (vols.length === 1 ? '1 volume' : vols.length + ' volumes')].filter(Boolean).join(' · '));
+
+  const [tone, verdict, why] = diskVerdict(rows);
+  text('disk-verdict', verdict);
+  text('disk-why', why);
+  $('disk-status').className = 'status ' + tone;
+  $('disk-status-card').classList.toggle('heat', tone === 'heat');
+  $('disk-status-card').classList.toggle('full', tone === 'full');
+
+  segments($('disk-picks'), 'disk-pick', [['all', 'All drives'], ...rows.map(r => [String(r.disk), r.label])], diskView.drive, v => pickDrive(v === 'all' ? 'all' : Number(v)));
+  if (!rows.length) return;
+
+  // The four readings: activity of the chosen drive (or the busiest now), rates of the chosen drive or all.
+  const focus = sel || busiestRow(rows);
+  const k = diskKpis;
+  k.active.chart.key = 'drive-active:' + focus.disk;
+  k.resp.chart.key = 'drive-resp:' + focus.disk;
+  const [rKey, wKey] = sel ? ['drive-read:' + sel.disk, 'drive-write:' + sel.disk] : ['drives-read', 'drives-write'];
+  k.read.chart.key = rKey;
+  k.write.chart.key = wKey;
+  k.respMax = focus.slowMs * 1.25;
+  k.rwMax = Math.max(1, ...known(line(rKey)), ...known(line(wKey)));
+  setKpi(k.active, { sub: sel ? sel.label : 'busiest drive · ' + focus.label, value: Math.round(focus.active), unit: '%', pct: focus.active, lo: '0 %', hi: '100 %',
+    note: focus.active > 90 ? 'Busy: the drive is the limit right now' : 'Share of the second the drive was working',
+    mm: minAvgMax('drive-active:' + focus.disk, v => Math.round(v) + ' %') });
+  const slow = focus.response_ms > focus.slowMs;
+  setKpi(k.resp, { sub: focus.label, value: focus.response_ms.toFixed(1), unit: 'ms', pct: focus.response_ms / k.respMax * 100, tone: slow ? 'warning' : '', zone: [80, 20],
+    lo: '0', hi: k.respMax + ' ms', note: slow ? `Slow for ${slowWords(focus)}` : `Fast: ${slowWords(focus)} answers in under ${focus.slowMs} ms`,
+    mm: minAvgMax('drive-resp:' + focus.disk, v => v.toFixed(1) + ' ms') });
+  const src = sel || { read: rows.reduce((a, r) => a + r.read, 0), write: rows.reduce((a, r) => a + r.write, 0) };
+  setKpi(k.read, { sub: sel ? sel.label : 'all drives', value: mbs(src.read), unit: 'MB/s', noBar: true, note: 'Speed limits are not known for every drive, so no bar', mm: minAvgMax(rKey, mbs) });
+  setKpi(k.write, { sub: sel ? sel.label : 'all drives', value: mbs(src.write), unit: 'MB/s', noBar: true, note: 'Write is drawn in the lighter blue', mm: minAvgMax(wKey, mbs) });
+
+  const buses = Object.entries(rows.reduce((a, r) => ({ ...a, [r.bus || 'Other']: (a[r.bus || 'Other'] || 0) + 1 }), {})).map(([b, n]) => `${n} ${b}`);
+  const fs = [...new Set(vols.map(v => v.fs).filter(Boolean))];
+  $('disk-secondary').replaceChildren(...[
+    ['Queue length', String(Math.round(focus.queue)), focus.label],
+    ['Free space', tb(vols.reduce((a, v) => a + v.free, 0)), 'of ' + tb(vols.reduce((a, v) => a + v.total, 0))],
+    ['Drives', String(rows.length), buses.join(' · ')],
+    ['File system', fs.join(', '), fs.length === 1 ? (vols.length > 1 ? 'all volumes' : '') : ''],
+  ].filter(([, v]) => v).map(([key, v, note]) => pair(key, v, note)));
+  text('slow-limit', `Slow (response over ${focus.slowMs} ms)`);
+
+  renderBusy();
+  renderDriveTable(rows);
+  renderDiskPrograms();
+  $('disk-specs').replaceChildren(...[
+    ['Drives', rows.map(r => r.name + (r.bus ? ` (${r.bus})` : '')).join(' · ')],
+    ['Total', total && tb(total)],
+    ['Free', tb(vols.reduce((a, v) => a + v.free, 0))],
+  ].filter(([, v]) => v).map(([key, v]) => pair(key, v)));
 }
 
-const linkSpeed = bps => (bps >= 1e9 ? bps / 1e9 + ' Gbit/s' : bps >= 1e6 ? Math.round(bps / 1e6) + ' Mbit/s' : '');
+// ---------- Network page: built once, filled by renderNetwork ----------
+
+// The adapter the page follows (null: the one carrying the traffic), the programs' filter and
+// order, and the error strip's hovered second.
+const netView = { adapter: null, prog: { key: 'conns', dir: 'desc' }, query: '', hover: null };
+let netKpis = null;
+let lastNetDetails = null;
+let lastNetPrograms = null;
+let copiedTimer = 0;
+const mbit = b => { const v = b * 8 / 1e6; return v >= 100 ? String(Math.round(v)) : v >= 10 ? v.toFixed(0) : v.toFixed(1); };
+const linkText = bps => (bps >= 1e9 ? +(bps / 1e9).toFixed(1) + ' Gbit/s' : Math.round(bps / 1e6) + ' Mbit/s');
+
+// Series only this page charts: each adapter's errors and drops per second.
+function recordNet(s) {
+  for (const a of s.adapters) add('errors:' + a.name, a.errors);
+}
+
+function buildNetPage() {
+  if (netKpis) return;
+  const root = $('net-kpis');
+  netKpis = { down: kpiCard(root, 'Download'), up: kpiCard(root, 'Upload'), link: kpiCard(root, 'Link speed'), errors: kpiCard(root, 'Errors'), peak: 1 };
+  netKpis.down.chart = chart(netKpis.down.spark, '', { bare: true, max: () => netKpis.peak });
+  netKpis.up.chart = chart(netKpis.up.spark, '', { bare: true, tone: 'light', max: () => netKpis.peak });
+  netKpis.link.spark.hidden = true;
+  netKpis.errors.chart = chart(netKpis.errors.spark, '', { bare: true, tone: 'warning', max: () => Math.max(5, ...known(line(netKpis.errors.chart.key))) });
+  stripCells($('errors-strip'), netView, renderErrors);
+}
+
+// With two connections, Windows sends the traffic through the one with a gateway and the
+// lowest interface metric.
+// shortcut: route metrics are left out; read the default route (GetBestRoute2) if a PC with
+// two gateways shows the wrong one as in use.
+function inUseAdapter(adapters, details) {
+  const routed = adapters.map(a => [a, details.get(a.name)]).filter(([, d]) => d?.gateways.length);
+  if (!routed.length) return adapters.toSorted((x, y) => y.down + y.up - (x.down + x.up))[0] || null;
+  return routed.reduce((a, b) => (b[1].metric < a[1].metric ? b : a))[0];
+}
+
+function netVerdict(a, d, inUse) {
+  if (!a) return ['heat', 'No network', 'No network adapter is connected.'];
+  if (inUse && a.name !== inUse.name) return ['normal', `${a.name} connected, not carrying traffic`, `Windows sends the traffic through ${inUse.name}.`];
+  if (d && !d.gateways.length) return ['full', 'Limited: no gateway', `${a.name} is connected but has no router address, so only this local network is reachable.`];
+  const errs = line('errors:' + a.name);
+  const errSum = errs.reduce((x, y) => x + (y || 0), 0);
+  if (a.usual_bps && a.link_bps < a.usual_bps) {
+    return ['full', `Link running at ${linkText(a.link_bps)} (usually ${linkText(a.usual_bps)})`, 'Often a worn cable or a port that renegotiated: try another cable or port.'];
+  }
+  if (errs.slice(-10).filter(v => v > 0).length >= 3) return ['full', `Errors and drops on ${a.name}`, `${errSum} in the last 2 minutes. Check the cable, or the router if it keeps on.`];
+  const type = a.kind || 'its adapter';
+  if (a.link_bps && a.down * 8 > a.link_bps * 0.6) {
+    return ['normal', `Connected by ${type}, downloading fast`, `${mbit(a.down)} Mbit/s, ${Math.round(a.down * 8 / a.link_bps * 100)} % of the ${linkText(a.link_bps)} link. A full link is normal during a download.`];
+  }
+  return ['normal', `Connected by ${type}` + (a.link_bps ? ` at ${linkText(a.link_bps)}` : ''),
+    `Light traffic: ${mbit(a.down)} Mbit/s down, ${mbit(a.up)} up.` + (d?.gateways.length ? ` Gateway ${d.gateways[0]}.` : '')];
+}
+
+function renderErrors() {
+  const a = netView.current;
+  if (!a) return;
+  const errs = line('errors:' + a.name), down = line('down:' + a.name), up = line('up:' + a.name);
+  const i = paintStrip($('errors-strip'), netView, errs.length, k => (errs[k] == null ? 'empty' : errs[k] > 0 ? 'heat' : ''));
+  $('errors-strip').setAttribute('aria-label', `Seconds with errors or drops in the last 2 minutes: ${errs.filter(v => v > 0).length}`);
+  if (i < 0 || errs[i] == null) { $('errors-at').replaceChildren(); return; }
+  $('errors-at').replaceChildren(el('b', null, agoText(netView, i, errs.length)),
+    ` ${errs[i] ? errs[i] + ' errors or drops' : 'none'} · ${mbit(down.at(i - errs.length) ?? 0)} down · ${mbit(up.at(i - errs.length) ?? 0)} up Mbit/s`);
+}
+
+// This PC → adapter → gateway → DNS, each address a button that copies it.
+function renderPath(a, d) {
+  const copy = value => {
+    const b = el('button', 'addr', value);
+    b.type = 'button';
+    b.title = 'Copy ' + value;
+    b.addEventListener('click', () => {
+      const done = msg => {
+        text('path-copied', msg);
+        clearTimeout(copiedTimer);
+        copiedTimer = setTimeout(() => text('path-copied', ''), 2500);
+      };
+      navigator.clipboard.writeText(value).then(() => done('Copied ' + value), () => done('Could not copy ' + value));
+    });
+    return b;
+  };
+  const errs = line('errors:' + a.name).reduce((x, y) => x + (y || 0), 0);
+  const slow = a.usual_bps && a.link_bps < a.usual_bps;
+  const steps = [
+    { kind: 'This PC', title: 'This PC', addrs: d?.ips.filter(ip => !ip.includes(':')) || [], note: 'IPv4 address',
+      link: a.link_bps ? linkText(a.link_bps) + (slow ? ` (usually ${linkText(a.usual_bps)})` : '') : '', warn: slow },
+    { kind: (a.kind || 'Network') + ' adapter', title: d?.description || a.name, addrs: d?.mac ? [d.mac] : [], note: errs ? `${errs} errors or drops in 2 min` : 'No errors in 2 min', link: '', warn: errs > 0 },
+    { kind: 'Gateway (router)', title: d?.gateways.length ? 'Router' : 'No gateway', addrs: d?.gateways || [], note: 'Where traffic leaves this network', link: '' },
+    { kind: 'DNS servers', title: 'Name lookups', addrs: d?.dns || [], note: 'Turn names into addresses', link: null },
+  ];
+  $('net-path').replaceChildren(...steps.flatMap((step, n) => {
+    const box = el('div', 'step' + (step.warn && n === 1 ? ' warn' : ''));
+    const addrs = el('div', 'addrs');
+    addrs.append(...(step.addrs.length ? step.addrs.map(copy) : [el('span', 'none', '–')]));
+    box.append(el('span', 'kind', step.kind), el('b', null, step.title), addrs, el('span', 'note', step.note));
+    box.querySelector('b').title = step.title;
+    if (step.link === null) return [box];
+    const link = el('div', 'link' + (step.warn && n === 0 ? ' warn' : ''));
+    link.setAttribute('aria-hidden', 'true');
+    link.append(el('span', null, step.link), el('i'));
+    return [box, link];
+  }));
+}
+
+function renderNetPrograms() {
+  const progs = lastNetPrograms;
+  const empty = $('net-prog-empty');
+  if (!progs) { $('net-prog-rows').replaceChildren(); empty.hidden = false; empty.textContent = 'Reading the open connections…'; return; }
+  const q = netView.query.trim().toLowerCase();
+  const { key, dir } = netView.prog;
+  const value = { count: p => p.count, conns: p => p.connections }[key];
+  const cmp = key === 'name' ? (a, b) => programName(a).localeCompare(programName(b)) : (a, b) => value(a) - value(b);
+  const list = progs.filter(p => programName(p).toLowerCase().includes(q)).sort((a, b) => (dir === 'asc' ? 1 : -1) * cmp(a, b));
+  const shown = list.slice(0, PROGRAM_ROWS);
+  const most = Math.max(1, ...progs.map(p => p.connections));
+  $('net-prog-rows').replaceChildren(...shown.map(p => {
+    const name = el('td', 'name', programName(p));
+    name.title = programName(p);
+    const bar = el('span', 'mini'), fill = el('i');
+    fill.style.width = (p.connections / most * 100).toFixed(1) + '%';
+    bar.append(fill);
+    const cell = el('div', 'cpu-cell');
+    cell.append(bar, el('span', null, p.connections));
+    const conns = el('td');
+    conns.append(cell);
+    const tr = el('tr');
+    tr.append(name, el('td', 'num count', p.count), conns);
+    return tr;
+  }));
+  const total = progs.reduce((a, p) => a + p.connections, 0);
+  text('net-prog-hint', `${total} open connections · ${list.length} programs`);
+  empty.hidden = list.length > 0;
+  if (!list.length) empty.textContent = q ? `No program matches “${netView.query.trim()}”.` : 'No program holds a connection to another machine.';
+}
 
 function renderNetwork(s) {
-  const cards = cardList($('page-network'), s.adapters, a => a.name, a => {
-    const card = el('section', 'card span-all');
-    card.dataset.key = a.name;
-    card.innerHTML = '<div class="card-head"><h2></h2><span class="sub"></span></div>';
-    card.querySelector('h2').textContent = a.name;
-    const cols = el('div', 'net-cols');
-    cols.append(ioColumn('Download', 'down:' + a.name, 'dn'), ioColumn('Upload', 'up:' + a.name, 'upl'));
-    card.append(cols, el('dl', 'specs'));
-    return card;
-  });
-  const details = new Map((s.detail?.adapters || []).map(d => [d.name, d]));
-  for (const a of s.adapters) {
-    const card = cards.get(a.name);
-    setRate(card, 'dn', a.down);
-    setRate(card, 'upl', a.up);
-    const d = details.get(a.name);
-    if (d) card.querySelector('.sub').textContent = d.description;
-    const dl = card.querySelector('dl');
-    dl.replaceChildren(...[['Link speed', d && linkSpeed(d.link_bps)], ['Addresses', d?.ips.join(', ')], ['MAC address', d?.mac],
-      ['Received since start', bytes(a.rx)], ['Sent since start', bytes(a.tx)]]
-      .filter(([, v]) => v).flatMap(([k, v]) => [el('dt', null, k), el('dd', null, v)]));
-  }
+  if (s.detail?.adapters) lastNetDetails = new Map(s.detail.adapters.map(d => [d.name, d]));
+  if (s.detail?.net_programs) lastNetPrograms = s.detail.net_programs;
+  const details = lastNetDetails || new Map();
+  const inUse = inUseAdapter(s.adapters, details);
+  const a = s.adapters.find(x => x.name === netView.adapter) || inUse;
+  netView.current = a;
+  const d = a && details.get(a.name);
+  segments($('net-picks'), 'net-pick', s.adapters.map(x => [x.name, x.name]), a?.name, v => { netView.adapter = v; netView.hover = null; rerender(); });
+  $('net-picks').hidden = s.adapters.length < 2;
+  text('net-head-sub', [d?.description, d?.ips.find(ip => !ip.includes(':'))].filter(Boolean).join(' · '));
+
+  const [tone, verdict, why] = netVerdict(a, d, inUse);
+  text('net-verdict', verdict);
+  text('net-why', why);
+  $('net-status').className = 'status ' + tone;
+  $('net-status-card').classList.toggle('heat', tone === 'heat');
+  $('net-status-card').classList.toggle('full', tone === 'full');
+  if (!a) return;
+
+  // The four readings for the chosen adapter. Rates are bytes in the history, Mbit/s on screen.
+  const k = netKpis;
+  const [dKey, uKey, eKey] = ['down:', 'up:', 'errors:'].map(p => p + a.name);
+  k.down.chart.key = dKey;
+  k.up.chart.key = uKey;
+  k.errors.chart.key = eKey;
+  k.peak = Math.max(1, ...known(line(dKey)), ...known(line(uKey)));
+  const link = a.link_bps, mmRate = key => minAvgMax(key, mbit);
+  setKpi(k.down, { sub: link ? 'of ' + linkText(link) : '', value: mbit(a.down), unit: 'Mbit/s', pct: link ? a.down * 8 / link * 100 : 0, lo: '0', hi: link ? linkText(link) : '',
+    note: link ? Math.round(a.down * 8 / link * 100) + ' % of the link' : '', mm: mmRate(dKey) });
+  setKpi(k.up, { sub: link ? 'of ' + linkText(link) : '', value: mbit(a.up), unit: 'Mbit/s', pct: link ? a.up * 8 / link * 100 : 0, tone: 'light', lo: '0', hi: link ? linkText(link) : '',
+    note: 'Upload is drawn in the lighter blue', mm: mmRate(uKey) });
+  const slow = a.usual_bps && link < a.usual_bps;
+  const [lv, lu] = link >= 1e9 ? [+(link / 1e9).toFixed(1), 'Gbit/s'] : [Math.round(link / 1e6), 'Mbit/s'];
+  setKpi(k.link, { sub: a.kind, value: link ? lv : '–', unit: link ? lu : '', pct: a.usual_bps ? link / a.usual_bps * 100 : 0, noBar: !a.usual_bps, tone: slow ? 'warning' : '',
+    lo: '0', hi: a.usual_bps ? 'usual ' + linkText(a.usual_bps) : '',
+    note: slow ? 'Below its usual speed' : a.kind === 'Wi-Fi' ? 'Wi-Fi speed moves with the signal' : 'The speed the adapter agreed with the router', mm: [] });
+  const errs = line(eKey).reduce((x, y) => x + (y || 0), 0);
+  setKpi(k.errors, { sub: 'last 2 minutes', value: errs, unit: errs === 1 ? 'packet' : 'packets', pct: Math.min(100, errs), tone: errs ? 'warning' : '', lo: '0', hi: '',
+    note: errs ? 'Errors and dropped packets' : 'None', mm: minAvgMax(eKey, v => Math.round(v)) });
+
+  renderPath(a, d);
+  renderErrors();
+  renderNetPrograms();
+  const others = s.adapters.filter(x => x.name !== a.name).map(x => `${x.name} (${inUse && x.name === inUse.name ? 'in use' : 'connected, no traffic'})`);
+  $('net-specs').replaceChildren(...[
+    ['Adapter', d?.description],
+    ['Type', a.kind],
+    ['Address', d?.ips.join(', ')],
+    ['MAC address', d?.mac],
+    ['Received since it connected', bytes(a.rx)],
+    ['Sent since it connected', bytes(a.tx)],
+    ['Also available', others.join(', ')],
+  ].filter(([, v]) => v).map(([key, v]) => pair(key, v)));
 }
 
 const RENDER = { overview: renderOverview, cpu: renderCpu, gpu: renderGpu, memory: renderMemory, disks: renderDisks, network: renderNetwork };
@@ -1235,7 +1647,7 @@ function go(name) {
   window.scrollTo(0, 0); // a page opens at its top, not at the last page's scroll
   document.querySelectorAll('.tabs a').forEach(a => a.setAttribute('aria-current', a.hash === '#' + page ? 'page' : 'false'));
   // The sampler adds the page's extra data (processes, modules, adapter details) only while it is open.
-  if (tauri) invoke('set_page', { page: ['cpu', 'gpu', 'memory', 'network'].includes(page) ? page : '' });
+  if (tauri) invoke('set_page', { page: ['cpu', 'gpu', 'memory', 'disks', 'network'].includes(page) ? page : '' });
   if (page === 'settings') listScreens().catch(e => console.error(e));
   if (last) render(last);
 }
@@ -1275,6 +1687,10 @@ const memPrograms = () => { if (lastMemPrograms) renderMemPrograms(lastMemProgra
 $('mem-prog-filter').addEventListener('input', e => { memView.query = e.target.value; memPrograms(); });
 document.querySelectorAll('input[name="mem-show"]').forEach(r => r.addEventListener('change', () => { memView.show = r.value; memPrograms(); }));
 sortable($('mem-prog-table'), memView.prog, memPrograms);
+sortable($('drive-table'), diskView.sort, rerender);
+sortable($('disk-prog-table'), diskView.prog, () => renderDiskPrograms());
+sortable($('net-prog-table'), netView.prog, () => renderNetPrograms());
+$('net-prog-filter').addEventListener('input', e => { netView.query = e.target.value; renderNetPrograms(); });
 
 // ---------- settings ----------
 
@@ -1434,6 +1850,7 @@ function demoSource() {
     d.rx += down;
     d.tx += up;
     const read = diskBurst ? rand(300e6, 900e6) : rand(0, 2e6), write = diskBurst ? rand(50e6, 200e6) : rand(0, 1e6);
+    const errors = t % 97 === 0 ? 2 : 0;
     for (const p of procs) p.cpu = p.base * (cpuBurst && p.name === 'editor.exe' ? 30 : 1) * rand(0.6, 1.4);
     const gpuPrograms = gpuProcs.filter(p => !p[4] || gpuBurst).map(([name, count, e, mem]) => ({ name, count, mem: mem * GIB,
       engines: { ...noEngines, ...Object.fromEntries(Object.entries(e).map(([k, v]) => [k, v * rand(0.85, 1.15)])) } }));
@@ -1447,10 +1864,17 @@ function demoSource() {
       ram_commit: d.ram * 1.5, ram_commit_limit: 24 * GIB, ram_cached: 3.8 * GIB,
       paging: t % 37 < 3 ? rand(2, 9) : 0, page_file_pct: 4.2, page_file_peak_pct: 6.8,
       net_down: down, net_up: up, net_rx: d.rx, net_tx: d.tx,
-      adapters: [{ name: 'Ethernet', down, up, rx: d.rx, tx: d.tx }],
+      adapters: [
+        { name: 'Ethernet', kind: 'Ethernet', down, up, rx: 6e9 + d.rx, tx: 4e8 + d.tx, errors, link_bps: 1e9, usual_bps: 1e9 },
+        { name: 'Wi-Fi', kind: 'Wi-Fi', down: rand(0, 300), up: rand(0, 200), rx: 2e6, tx: 1e6, errors: 0, link_bps: 866e6, usual_bps: null },
+      ],
       disks: [
         { mount: 'C:', label: 'System', kind: 'SSD', fs: 'NTFS', removable: false, total: 1000e9, free: 412e9, read, write },
         { mount: 'D:', label: 'Data', kind: 'HDD', fs: 'NTFS', removable: false, total: 2000e9, free: 930e9, read: read / 4, write: 0 },
+      ],
+      drives: [
+        { disk: 0, mounts: ['C:'], active: diskBurst ? rand(88, 99) : rand(0, 4), response_ms: diskBurst ? rand(0.4, 1.2) : rand(0.1, 0.5), read, write, queue: diskBurst ? 3 : 0 },
+        { disk: 1, mounts: ['D:'], active: diskBurst ? rand(30, 45) : rand(0, 1), response_ms: diskBurst ? rand(6, 14) : rand(0, 3), read: read / 4, write: 0, queue: 0 },
       ],
       gpu: { load: g.load, temp: g.temp, temp_margin: Math.round(83 - g.temp), vram_used: g.vram, power_w: g.power, power_limit_w: 250, clock_mhz: g.clock,
         mem_clock_mhz: g.load > 15 ? 10000 : 405, fan: g.fan, pstate: g.load > 15 ? 0 : 8, encoder: 0, decoder: Math.round(gpuEngines.decode),
@@ -1459,7 +1883,18 @@ function demoSource() {
         programs: procs.map(p => ({ ...p })), memory_programs: procs.map(p => ({ ...p, ram: p.ram + (p.name === 'editor.exe' ? t * 3 * 2 ** 20 : 0) })), memory,
         gpu_programs: gpuPrograms, gpu_engines: gpuEngines,
         modules: [1, 2].map(n => ({ slot: 'DIMM ' + n, bank: 'BANK ' + (n - 1), size_mb: 8192, kind: 'DDR5', speed: 5600, configured: 5200, maker: 'Example', part: 'EX-DDR5-8G' })),
-        adapters: [{ name: 'Ethernet', description: 'Demo network adapter', mac: '00-00-00-00-00-00', link_bps: 1e9, ips: ['192.0.2.20'] }],
+        adapters: [
+          { name: 'Ethernet', description: 'Demo network adapter', mac: '00-00-00-00-00-00', link_bps: 1e9, ips: ['192.0.2.20'], gateways: ['192.0.2.1'], dns: ['192.0.2.1', '192.0.2.2'], metric: 25 },
+          { name: 'Wi-Fi', description: 'Demo wireless adapter', mac: '00-00-00-00-00-01', link_bps: 866e6, ips: ['192.0.2.21'], gateways: ['192.0.2.1'], dns: ['192.0.2.1'], metric: 45 },
+        ],
+        net_programs: [['browser.exe', 24, 34], ['svchost.exe', 96, 8], ['chat.exe', 5, 6], ['editor.exe', 12, 5], ['cloudsync.exe', 2, 3], ['mail.exe', 1, 2]]
+          .map(([name, count, connections]) => ({ name, count, connections: connections + (netBurst && name === 'browser.exe' ? 12 : 0) })),
+        drives: [
+          { disk: 0, model: 'Demo NVMe SSD 1 TB', bus: 'NVMe', size: 1000e9, health: 'Healthy' },
+          { disk: 1, model: 'Demo hard drive 2 TB', bus: 'SATA', size: 2000e9, health: 'Healthy' },
+        ],
+        disk_programs: [['backup.exe', diskBurst ? read * 0.8 : 0, diskBurst ? write * 0.9 : 0], ['antivirus.exe', rand(0, 2e6), 0], ['browser.exe', rand(0, 3e5), rand(0, 6e5)],
+          ['editor.exe', 0, rand(0, 2e5)], ['System', rand(0, 1e5), rand(0, 4e5)]].map(([name, r, w]) => ({ name, read: r, write: w })).filter(p => p.read + p.write > 0),
       },
     };
   }

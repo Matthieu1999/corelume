@@ -542,7 +542,8 @@ fn main() {
             }
         })
         .setup(move |app| {
-            let (sampler, mut info) = Sampler::new()?;
+            let (mut sampler, mut info) = Sampler::new()?;
+            sampler.remember_links(config_file(app.handle(), "links.json"));
             info.version = app.package_info().version.to_string();
             info.elevated = tasks::is_elevated();
             let settings = load_settings(app.handle());

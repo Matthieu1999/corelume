@@ -52,7 +52,7 @@ impl Drop for GpuUse {
     }
 }
 
-fn wide(s: &str) -> Vec<u16> {
+pub(crate) fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 
@@ -86,7 +86,7 @@ impl GpuUse {
 }
 
 /// Every instance of a wildcard counter, as (instance name, value).
-fn values(counter: PDH_HCOUNTER) -> Option<Vec<(String, f64)>> {
+pub(crate) fn values(counter: PDH_HCOUNTER) -> Option<Vec<(String, f64)>> {
     // Instances come and go with processes: retry if the list grew between the two calls.
     for _ in 0..3 {
         let (mut size, mut count) = (0u32, 0u32);
