@@ -1,20 +1,26 @@
 //! NVIDIA GPU metrics through NVML, which ships with the NVIDIA driver. No admin needed.
 
-use nvml_wrapper::Nvml;
 use nvml_wrapper::bitmasks::device::ThrottleReasons;
 use nvml_wrapper::enum_wrappers::device::{Clock, TemperatureSensor};
+use nvml_wrapper::{Device, Nvml};
+use nvml_wrapper_sys::bindings::nvmlMarginTemperature_t;
 use serde::Serialize;
 
 #[derive(Serialize, Clone)]
 pub struct GpuSample {
     pub load: Option<u32>,
     pub temp: Option<u32>,
+    /// Degrees below the card's own slowdown temperature, as the driver reports it
+    /// (nvidia-smi's "T.Limit"). Recent drivers only.
+    pub temp_margin: Option<i32>,
     pub vram_used: Option<u64>,
     pub power_w: Option<f32>,
     pub power_limit_w: Option<f32>,
     pub clock_mhz: Option<u32>,
     pub mem_clock_mhz: Option<u32>,
     pub fan: Option<u32>,
+    /// Performance state, 0 (full speed) to 15 (lowest).
+    pub pstate: Option<u32>,
     /// Video encoder (NVENC) and decoder load in %.
     pub encoder: Option<u32>,
     pub decoder: Option<u32>,
@@ -31,11 +37,27 @@ pub struct GpuRated {
     pub max_clock_mhz: Option<u32>,
     pub max_mem_clock_mhz: Option<u32>,
     pub default_power_limit_w: Option<f32>,
+    /// The range the power limit can be set to, in the driver or a maker's app.
+    pub power_limit_min_w: Option<f32>,
+    pub power_limit_max_w: Option<f32>,
     pub pcie_max: Option<String>,
 }
 
 pub struct Gpu {
     nvml: Nvml,
+}
+
+/// NVML_STRUCT_VERSION(MarginTemperature, 1): the struct size with the version in bits 31:24.
+const MARGIN_V1: u32 = size_of::<nvmlMarginTemperature_t>() as u32 | 1 << 24;
+
+/// The one NVML call nvml-wrapper does not wrap. None on drivers without it, or for a value
+/// no card would report.
+fn margin(nvml: &Nvml, device: &Device) -> Option<i32> {
+    let get = nvml.lib().nvmlDeviceGetMarginTemperature.as_ref().ok()?;
+    let mut m = nvmlMarginTemperature_t { version: MARGIN_V1, marginTemperature: 0 };
+    // SAFETY: a live device handle and a struct of the version we declare.
+    let ok = unsafe { get(device.handle(), &mut m) } == 0;
+    (ok && (-50..=150).contains(&m.marginTemperature)).then_some(m.marginTemperature)
 }
 
 fn pcie(generation: Option<u32>, width: Option<u32>) -> Option<String> {
@@ -76,6 +98,8 @@ impl Gpu {
             max_clock_mhz: device.max_clock_info(Clock::Graphics).ok(),
             max_mem_clock_mhz: device.max_clock_info(Clock::Memory).ok(),
             default_power_limit_w: device.power_management_limit_default().ok().map(|mw| mw as f32 / 1000.0),
+            power_limit_min_w: device.power_management_limit_constraints().ok().map(|c| c.min_limit as f32 / 1000.0),
+            power_limit_max_w: device.power_management_limit_constraints().ok().map(|c| c.max_limit as f32 / 1000.0),
             pcie_max: pcie(device.max_pcie_link_gen().ok(), device.max_pcie_link_width().ok()),
         };
         drop(device);
@@ -87,12 +111,14 @@ impl Gpu {
         Some(GpuSample {
             load: d.utilization_rates().ok().map(|u| u.gpu),
             temp: d.temperature(TemperatureSensor::Gpu).ok(),
+            temp_margin: margin(&self.nvml, &d),
             vram_used: d.memory_info().ok().map(|m| m.used),
             power_w: d.power_usage().ok().map(|mw| mw as f32 / 1000.0),
             power_limit_w: d.enforced_power_limit().ok().map(|mw| mw as f32 / 1000.0),
             clock_mhz: d.clock_info(Clock::Graphics).ok(),
             mem_clock_mhz: d.clock_info(Clock::Memory).ok(),
             fan: d.fan_speed(0).ok(),
+            pstate: d.performance_state().ok().map(|p| p.as_c()).filter(|&p| p <= 15),
             encoder: d.encoder_utilization().ok().map(|u| u.utilization),
             decoder: d.decoder_utilization().ok().map(|u| u.utilization),
             pcie: pcie(d.current_pcie_link_gen().ok(), d.current_pcie_link_width().ok()),
