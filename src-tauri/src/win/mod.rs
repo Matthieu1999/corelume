@@ -3,6 +3,7 @@
 pub mod clock;
 pub mod cpu_temp;
 pub mod gpu;
+pub mod gpu_use;
 pub mod memory;
 pub mod net;
 pub mod paths;

@@ -15,14 +15,10 @@ let page = 'overview';
 const FMT = {
   pct,
   rate: v => rate(v).join(' '),
-  temp: v => tempText(v),
-  watts: v => Math.round(v) + ' W',
   gib: v => gib(v, v >= 10 * GIB ? 0 : 1) + ' GB',
 };
 const autoMax = key => () => niceMax(Math.max(1, ...line(key)));
 const MAX = {
-  'gpu-power': () => last?.gpu?.power_limit_w || autoMax('gpu-power')(),
-  vram: () => info?.vram_total || autoMax('vram')(),
   commit: () => last?.ram_commit_limit || autoMax('commit')(),
 };
 
@@ -33,7 +29,7 @@ function bindCharts(root) {
     const m = canvas.dataset.max;
     const key = canvas.dataset.series;
     // Auto scales start at a readable size, so an idle line never gets ticks like "1 B/s, 1 B/s".
-    const floor = { rate: 1000, watts: 10 }[canvas.dataset.fmt] ?? 1;
+    const floor = { rate: 1000 }[canvas.dataset.fmt] ?? 1;
     const max = m == null ? 100 : m === 'auto' ? () => niceMax(Math.max(floor, ...line(key))) : MAX[m] ?? Number(m);
     chart(canvas, key, { max, fmt: FMT[canvas.dataset.fmt] ?? pct });
   }
@@ -126,14 +122,11 @@ function setup(i) {
   notes('cpu-note', i.temp_error);
   notes('gpu-note', i.gpu_error);
   document.querySelectorAll('.gpu-card').forEach(c => c.classList.toggle('unavailable', !!i.gpu_error));
+  $('page-gpu').classList.toggle('no-gpu', !!i.gpu_error);
+  text('gpu-head-sub', [i.vram_total && `${gib(i.vram_total, 0)} GB video memory`, i.gpu_rated?.driver && `driver ${i.gpu_rated.driver}`].filter(Boolean).join(' · '));
   buildCores(i.cores);
   buildCpuPage(i.cores);
-  const r = i.gpu_rated || {};
-  specs('gpu-specs', [
-    ['Name', i.gpu_name], ['Driver', r.driver], ['Video memory', i.vram_total && Math.round(i.vram_total / GIB) + ' GB'],
-    ['Max core clock', r.max_clock_mhz && r.max_clock_mhz + ' MHz'], ['Max memory clock', r.max_mem_clock_mhz && r.max_mem_clock_mhz + ' MHz'],
-    ['Default power limit', r.default_power_limit_w && Math.round(r.default_power_limit_w) + ' W'], ['Fastest PCIe link', r.pcie_max],
-  ]);
+  buildGpuPage();
   specs('about', [['Version', i.version], ['Running as administrator', i.elevated ? 'Yes' : 'No'],
     ['CPU temperatures and power', i.temp_error || 'Available'], ['Graphics', i.gpu_error || 'NVIDIA, through the driver (NVML)']]);
 }
@@ -196,6 +189,8 @@ const coreLoad = (s, c) => avg(c.threads.map(th => s.threads[th] ?? 0));
 const ghz = mhz => (mhz / 1000).toFixed(2);
 const tempDelta = d => Math.round(unitF ? d * 9 / 5 : d) + ' ' + tempUnit();
 const programName = p => p.name.replace(/\.exe$/i, '');
+// Sparkline scale fitted to its own data (temperatures).
+const fitted = key => ({ min: () => Math.min(...known(line(key))) - 4, max: () => Math.max(...known(line(key))) + 4 });
 
 // Series only this page charts: the main cores' average clock (P-cores on a hybrid CPU),
 // whether the CPU was held back, and each core's load for its 2-minute peak.
@@ -210,9 +205,11 @@ function recordCpu(s) {
 function recordAll(s) {
   record(s, info);
   recordCpu(s);
+  recordGpu(s);
 }
 
-function kpiCard(label) {
+// A reading card, shared by the Processor and Graphics pages.
+function kpiCard(root, label) {
   const sub = el('span', 'sub'), state = el('span', 'state');
   state.hidden = true;
   const head = el('div', 'kpi-head');
@@ -233,14 +230,14 @@ function kpiCard(label) {
   const card = el('section', 'card kpi');
   card.setAttribute('aria-label', label);
   card.append(head, value, gauge, scale, note, spark, mm);
-  $('cpu-kpis').append(card);
+  root.append(card);
   return { sub, state, v, unit, zone, fill, tick, scale, lo, tickLabel, hi, note, mm, spark };
 }
 
 function buildCpuPage(cores) {
   if (!kpis) {
-    const fitted = key => ({ min: () => Math.min(...known(line(key))) - 4, max: () => Math.max(...known(line(key))) + 4 });
-    kpis = { load: kpiCard('Load'), temp: kpiCard('Temperature'), power: kpiCard('Power'), clock: kpiCard('Clock') };
+    const root = $('cpu-kpis');
+    kpis = { load: kpiCard(root, 'Load'), temp: kpiCard(root, 'Temperature'), power: kpiCard(root, 'Power'), clock: kpiCard(root, 'Clock') };
     chart(kpis.load.spark, 'cpu', { bare: true });
     chart(kpis.temp.spark, 'cpu-temp', { bare: true, ...fitted('cpu-temp') });
     chart(kpis.power.spark, 'cpu-power', { bare: true, max: () => Math.max(10, last?.cpu_pl1 ?? 0, ...known(line('cpu-power'))) * 1.04 });
@@ -426,6 +423,176 @@ function renderPrograms(progs) {
   if (!list.length) empty.textContent = `No program matches “${cpuView.query.trim()}”.`;
 }
 
+// ---------- Graphics page: built once, filled by renderGpu ----------
+
+// The page's controls: the programs table's engine filter, order and name filter, the reason
+// picked out in the "Held back" strip, and the strip's hovered second (a cell index).
+const gpuView = { engine: 'all', prog: { key: 'gpu', dir: 'desc' }, query: '', held: null, hover: null };
+let gpuKpis = null;
+let lastGpuPrograms = null;
+const ENGINE_NAMES = { d3: '3D', compute: 'Compute', copy: 'Copy', encode: 'Video encode', decode: 'Video decode' };
+// What held the card back, by kind. The power limit is normal (grey); heat and the hardware
+// stepping in are not (orange).
+const HELD = [
+  { id: 'none', label: 'Not held back' },
+  { id: 'power', label: 'At the power limit' },
+  { id: 'heat', label: 'Too hot, slowing down' },
+  { id: 'hw', label: 'Slowed down by the hardware' },
+];
+const heldKind = reasons => (!reasons ? null
+  : reasons.some(r => r.startsWith('heat')) ? 'heat'
+    : reasons.some(r => r === 'hardware slowdown' || r === 'power brake') ? 'hw'
+      : reasons.includes('power limit') ? 'power' : 'none');
+const topEngine = e => Object.keys(ENGINE_NAMES).reduce((a, k) => (e[k] > e[a] ? k : a), 'd3');
+const gpuOf = p => p.engines[topEngine(p.engines)];
+
+// Series only this page charts: the core clock, what held the card back each second, and the
+// busiest program of each second while the page is open (for the strip's readout).
+function recordGpu(s) {
+  const g = s.gpu;
+  add('gpu-clock', g?.clock_mhz != null ? g.clock_mhz / 1000 : null);
+  add('gpu-held', heldKind(g?.held_by));
+  const progs = s.detail?.gpu_programs;
+  const lead = progs?.length ? progs.reduce((a, p) => (gpuOf(p) > gpuOf(a) ? p : a)) : null;
+  add('gpu-lead', lead && gpuOf(lead) >= 0.5 ? `${programName(lead)} ${Math.round(gpuOf(lead))} % ${ENGINE_NAMES[topEngine(lead.engines)]}` : null);
+}
+
+function pair(k, v, note) {
+  const d = el('div'), dd = el('dd', null, v);
+  if (note) dd.append(el('small', null, note));
+  d.append(el('dt', null, k), dd);
+  return d;
+}
+
+function buildGpuPage() {
+  if (gpuKpis) return;
+  const root = $('gpu-kpis');
+  gpuKpis = { load: kpiCard(root, 'Load'), temp: kpiCard(root, 'Temperature'), power: kpiCard(root, 'Power'), clock: kpiCard(root, 'Core clock') };
+  chart(gpuKpis.load.spark, 'gpu', { bare: true });
+  chart(gpuKpis.temp.spark, 'gpu-temp', { bare: true, ...fitted('gpu-temp') });
+  chart(gpuKpis.power.spark, 'gpu-power', { bare: true, max: () => last?.gpu?.power_limit_w || Math.max(10, ...known(line('gpu-power'))) });
+  chart(gpuKpis.clock.spark, 'gpu-clock', { bare: true, max: () => (info.gpu_rated?.max_clock_mhz ? info.gpu_rated.max_clock_mhz / 1000 : Math.max(1, ...known(line('gpu-clock')))) });
+  chart($('vram-spark'), 'vram', { bare: true, max: () => info.vram_total || Math.max(1, ...known(line('vram'))) });
+  const strip = $('held-strip');
+  strip.replaceChildren(...Array.from({ length: HISTORY }, () => el('i')));
+  strip.addEventListener('pointermove', e => {
+    const r = strip.getBoundingClientRect();
+    const i = Math.max(0, Math.min(HISTORY - 1, Math.floor((e.clientX - r.left) / r.width * HISTORY)));
+    if (i !== gpuView.hover) { gpuView.hover = i; renderHeld(); }
+  });
+  strip.addEventListener('pointerleave', () => { gpuView.hover = null; renderHeld(); });
+  $('held-legend').replaceChildren(...HELD.map(k => {
+    const b = el('button');
+    b.type = 'button';
+    b.dataset.kind = k.id;
+    const swatch = el('span', 'swatch ' + k.id);
+    swatch.setAttribute('aria-hidden', 'true');
+    b.append(swatch, el('span', null, k.label), el('b', null, '0 s'));
+    b.addEventListener('click', () => { gpuView.held = gpuView.held === k.id ? null : k.id; renderHeld(); });
+    return b;
+  }));
+}
+
+// The strip: one mark per second, its legend with the seconds of each kind, and a readout of
+// the hovered second (or of now).
+function renderHeld() {
+  const kinds = line('gpu-held'), off = HISTORY - kinds.length;
+  const cells = $('held-strip').children;
+  for (let c = 0; c < HISTORY; c++) {
+    const k = c < off ? null : kinds[c - off];
+    cells[c].className = (k ?? 'empty') + (gpuView.held && k !== gpuView.held ? ' dim' : '') + (gpuView.hover === c ? ' at' : '');
+  }
+  const count = id => kinds.filter(k => k === id).length;
+  for (const b of $('held-legend').children) {
+    b.setAttribute('aria-pressed', gpuView.held === b.dataset.kind);
+    b.lastChild.textContent = count(b.dataset.kind) + ' s';
+  }
+  $('held-strip').setAttribute('aria-label', 'Held back in the last 2 minutes: ' + HELD.map(k => `${k.label.toLowerCase()} ${count(k.id)} s`).join(', '));
+  const i = gpuView.hover == null ? kinds.length - 1 : gpuView.hover - off;
+  const k = kinds[i];
+  if (i < 0 || k == null) { $('held-at').replaceChildren(); return; }
+  const ago = kinds.length - 1 - i;
+  const w = line('gpu-power')[i], t = line('gpu-temp')[i];
+  const what = [HELD.find(h => h.id === k).label.toLowerCase(), w != null && Math.round(w) + ' W', t != null && tempText(t), line('gpu-lead')[i]];
+  $('held-at').replaceChildren(el('b', null, gpuView.hover == null || !ago ? 'Now' : ago + ' s ago'),
+    ' ' + what.filter(Boolean).join(' · ') + (gpuView.hover == null ? ' · hover the strip to read any second' : ''));
+}
+
+// The status sentence: what held the card back, else what it is busy with. Worded for the work:
+// the power limit is normal in a game, and costs time in a long export or compute job.
+function gpuVerdict(g, engines, progs) {
+  const kind = heldKind(g.held_by);
+  const held = line('gpu-held');
+  let secs = 0;
+  for (let i = held.length - 1; i >= 0 && held[i] === kind; i--) secs++;
+  const busy = k => engines?.[k] ?? 0;
+  const work = engines ? (busy('d3') > 40 ? 'game' : busy('encode') > 25 ? 'export' : busy('compute') > 40 ? 'compute' : 'rest') : g.load > 40 ? 'busy' : 'rest';
+  const leadOn = k => (progs.length ? progs.reduce((a, p) => (p.engines[k] > a.engines[k] ? p : a)) : null);
+  const uses = (k, what) => {
+    const p = leadOn(k);
+    return p && p.engines[k] >= 0.5 ? `${programName(p)} uses ${Math.round(p.engines[k])} % of ${what}.` : '';
+  };
+  const PL = g.power_limit_w;
+  if (kind === 'heat') {
+    const hard = g.held_by.includes('heat (hardware)');
+    return [`${hard ? 'Emergency heat slowdown' : 'Too hot, slowing down'} for ${secs} s`, 'At its limit the card lowers its clocks to protect itself. Check the airflow' + (hard ? ' and the fans.' : '.'), 'heat'];
+  }
+  if (kind === 'hw') {
+    const brake = g.held_by.includes('power brake');
+    return [`${brake ? 'Power supply protection' : 'Slowed down by the hardware'} for ${secs} s`,
+      brake ? 'The power supply asked the card to slow down. Check its cables and the power supply.'
+        : 'The card’s own protection stepped in. If it repeats, check the power cables and the power supply.', 'heat'];
+  }
+  if (kind === 'power') {
+    const limit = PL ? `${Math.round(PL)} W, the card’s limit. ` : '';
+    const game = uses('d3', 'the 3D engine');
+    return [`At the power limit for ${secs} s`, limit + (work === 'export' ? 'In a long export this costs time: the card runs slower than it could.'
+      : work === 'compute' ? 'In a long compute job this costs time: the card runs slower than it could.'
+        : 'Normal in a game' + (work === 'game' && game ? ': ' + game : '.')), 'power'];
+  }
+  if (g.held_by?.includes('clock setting')) return ['Held at a fixed clock setting', 'A clock limit is set in the driver or a tuning app.', 'normal'];
+  if (work === 'game') return ['Gaming, within its limits', [uses('d3', 'the 3D engine'), g.temp_margin != null && `${tempDelta(g.temp_margin)} below its limit.`].filter(Boolean).join(' '), 'normal'];
+  if (work === 'export') return ['Encoding video', uses('encode', 'the video encoder'), 'normal'];
+  if (work === 'compute') {
+    const mem = g.vram_used != null && info.vram_total ? ` ${gib(g.vram_used)} of ${gib(info.vram_total, 0)} GB of video memory in use.` : '';
+    return ['Running compute work', uses('compute', 'compute') + mem, 'normal'];
+  }
+  if (work === 'busy') return ['Working, within its limits', 'Nothing is holding it back.', 'normal'];
+  const dec = leadOn('decode');
+  return ['Resting', 'Nothing is holding it back.' + (busy('decode') > 5 && dec ? ` ${programName(dec)} is decoding video (${Math.round(dec.engines.decode)} %).` : ''), 'normal'];
+}
+
+// Programs: every program using the card, by engine and name, sorted on the chosen column.
+function renderGpuPrograms(progs) {
+  const q = gpuView.query.trim().toLowerCase();
+  const { key, dir } = gpuView.prog;
+  const fits = { all: () => true, d3: p => p.engines.d3 >= 0.5, video: p => p.engines.encode + p.engines.decode >= 0.5, compute: p => p.engines.compute >= 0.5 }[gpuView.engine];
+  const value = { count: p => p.count, gpu: gpuOf, mem: p => p.mem }[key];
+  const cmp = key === 'name' ? (a, b) => programName(a).localeCompare(programName(b)) : (a, b) => value(a) - value(b);
+  const list = progs.filter(p => fits(p) && programName(p).toLowerCase().includes(q)).sort((a, b) => (dir === 'asc' ? 1 : -1) * cmp(a, b));
+  const shown = list.slice(0, PROGRAM_ROWS);
+  const busiest = Math.max(0.1, ...progs.map(gpuOf));
+  $('gpu-prog-rows').replaceChildren(...shown.map(p => {
+    const name = el('td', 'name', programName(p));
+    name.title = programName(p);
+    const g = gpuOf(p);
+    const bar = el('span', 'mini'), fill = el('i');
+    fill.style.width = (g / busiest * 100).toFixed(1) + '%';
+    bar.append(fill);
+    const cell = el('div', 'cpu-cell');
+    cell.append(bar, el('span', null, g.toFixed(1)), el('span', 'engine-tag', g >= 0.5 ? ENGINE_NAMES[topEngine(p.engines)] : ''));
+    const gpu = el('td');
+    gpu.append(cell);
+    const tr = el('tr');
+    tr.append(name, el('td', 'num count', p.count), gpu, el('td', 'num', Math.round(p.mem / 2 ** 20).toLocaleString('en-US')));
+    return tr;
+  }));
+  text('gpu-prog-hint', `${shown.length} of ${progs.length} using the card`);
+  const empty = $('gpu-prog-empty');
+  empty.hidden = list.length > 0;
+  if (!list.length) empty.textContent = q ? `No program matches “${gpuView.query.trim()}”.` : 'No program uses this engine right now.';
+}
+
 // ---------- pages ----------
 
 function renderOverview(s) {
@@ -454,7 +621,7 @@ function renderOverview(s) {
 
   const g = s.gpu || {};
   text('gpu-load', fixed(g.load));
-  setTemp('gpu-temp', g.temp, GPU_LIMITS);
+  setTemp('gpu-temp', g.temp, gpuLimits(g));
   text('vram-used', gib(g.vram_used));
   $('vram-fill').style.width = g.vram_used == null || !info.vram_total ? '0' : (g.vram_used / info.vram_total * 100).toFixed(1) + '%';
   $('vram-meter').setAttribute('aria-valuenow', gib(g.vram_used));
@@ -628,21 +795,85 @@ function renderCpu(s) {
 }
 
 function renderGpu(s) {
-  const g = s.gpu || {};
-  text('p-gpu-load', fixed(g.load));
-  setTemp('p-gpu-temp', g.temp, GPU_LIMITS);
-  text('p-gpu-power', fixed(g.power_w));
-  text('p-gpu-power-limit', g.power_limit_w ? `of ${Math.round(g.power_limit_w)} W` : 'W');
-  text('p-gpu-clock', fixed(g.clock_mhz));
-  text('p-gpu-mem-clock', fixed(g.mem_clock_mhz));
-  text('p-gpu-fan', fixed(g.fan));
-  specs('gpu-now', [
-    ['Video memory', g.vram_used != null && `${gib(g.vram_used)} of ${gib(info.vram_total, 0)} GB`],
-    ['Video encoder', g.encoder != null && g.encoder + ' %'],
-    ['Video decoder', g.decoder != null && g.decoder + ' %'],
-    ['PCIe link', g.pcie],
-    ['Held back by', g.held_by ? (g.held_by.length ? g.held_by.join(', ') : 'Nothing') : null],
-  ]);
+  const g = s.gpu;
+  if (!g) return;
+  const r = info.gpu_rated || {};
+  if (s.detail?.gpu_programs) lastGpuPrograms = s.detail.gpu_programs;
+  const engines = s.detail?.gpu_engines;
+  const PL = g.power_limit_w;
+
+  const [verdict, why, tone] = gpuVerdict(g, engines, lastGpuPrograms || []);
+  text('gpu-verdict', verdict);
+  text('gpu-why', why);
+  $('gpu-status').className = 'status ' + tone;
+  $('gpu-status-card').classList.toggle('heat', tone === 'heat');
+
+  // The four readings, each against the card's own limits.
+  const busiest = engines && topEngine(engines);
+  setKpi(gpuKpis.load, { sub: '3D and compute', value: fixed(g.load), unit: '%', pct: g.load, lo: '0 %', hi: '100 %',
+    note: !engines ? '' : engines[busiest] >= 1 ? `Busiest engine: ${ENGINE_NAMES[busiest]} at ${Math.round(engines[busiest])} %` : 'Engines idle',
+    mm: minAvgMax('gpu', v => Math.round(v) + ' %') });
+  const limits = gpuLimits(g), top = limits[2] + 2;
+  const span = v => (v - 30) / (top - 30) * 100;
+  const t = g.temp;
+  setKpi(gpuKpis.temp, { sub: 'GPU', value: temp(t), unit: tempUnit(), state: t == null ? null : tempState(t, limits), pct: t == null ? 0 : span(t),
+    zone: [span(limits[0]), 100 - span(limits[0])], lo: tempText(30), hi: g.temp_margin != null ? 'Its limit' : '',
+    note: t == null || g.temp_margin == null ? '' : g.temp_margin <= 0 ? 'At its limit' : `${tempDelta(g.temp_margin)} below its limit`,
+    mm: minAvgMax('gpu-temp', tempText) });
+  const pw = g.power_w;
+  const range = r.power_limit_min_w != null && r.power_limit_max_w != null ? `${Math.round(r.power_limit_min_w)}–${Math.round(r.power_limit_max_w)} W` : '';
+  setKpi(gpuKpis.power, { sub: 'board', value: fixed(pw), unit: 'W', pct: pw == null || !PL ? 0 : pw / PL * 100, lo: '0 W', hi: PL ? `Limit ${Math.round(PL)} W` : '',
+    note: pw == null || !PL ? '' : pw >= PL - 2 ? 'At the power limit' : `${Math.round(PL - pw)} W below the limit` + (range ? ` · range ${range}` : ''),
+    mm: minAvgMax('gpu-power', v => Math.round(v) + ' W') });
+  const maxG = r.max_clock_mhz && r.max_clock_mhz / 1000, clock = g.clock_mhz != null ? g.clock_mhz / 1000 : null;
+  setKpi(gpuKpis.clock, { sub: 'now', value: clock == null ? '–' : clock.toFixed(2), unit: 'GHz', pct: clock == null || !maxG ? 0 : clock / maxG * 100,
+    lo: '0', hi: maxG ? `Max ${maxG.toFixed(2)} GHz` : '', note: clock == null || !maxG ? '' : `${Math.round(clock / maxG * 100)} % of its max`,
+    mm: minAvgMax('gpu-clock', v => v.toFixed(2)) });
+
+  const lowLink = g.pcie && r.pcie_max && g.pcie !== r.pcie_max;
+  $('gpu-secondary').replaceChildren(...[
+    ['Memory clock', g.mem_clock_mhz != null && (g.mem_clock_mhz / 1000).toFixed(1) + ' GHz'],
+    ['Fan speed', g.fan != null && Math.round(g.fan) + ' %', g.fan != null && Math.round(g.fan) === 0 ? 'Fans stopped (normal at low load)' : ''],
+    ['Performance state', g.pstate != null && 'P' + g.pstate, g.pstate === 0 ? 'full speed' : ''],
+    // The link drops at low load to save power; that is only worth a word under load.
+    ['PCIe link', g.pcie, lowLink ? (g.load < 20 ? 'saving power' : `below its ${r.pcie_max} maximum`) : ''],
+  ].filter(([, v]) => v).map(([k, v, note]) => pair(k, v, note)));
+
+  renderHeld();
+
+  const used = g.vram_used, total = info.vram_total;
+  text('vram-now', used == null ? '–' : gib(used));
+  text('vram-of', total ? `of ${gib(total, 0)} GB` : 'GB');
+  text('vram-free', used != null && total ? `${gib(total - used)} GB free` : '');
+  $('vram-bar').style.width = used != null && total ? Math.min(100, used / total * 100).toFixed(1) + '%' : '0';
+  const mm = minAvgMax('vram', v => gib(v) + ' GB');
+  $('vram-mm').replaceChildren(...(mm.length ? ['2 min', ...mm] : []).map(x => el('span', null, x)));
+
+  // Engines from the Windows counters; without them, the driver's load and video engines.
+  const list = engines ? Object.entries(ENGINE_NAMES).map(([k, name]) => [name, engines[k]])
+    : [['Load', g.load], ['Video encode', g.encoder], ['Video decode', g.decoder]];
+  $('engines').replaceChildren(...list.filter(([, v]) => v != null && v >= 0.5).map(([name, v]) => {
+    const meter = el('div', 'meter'), fill = el('i');
+    fill.style.width = Math.min(100, v).toFixed(1) + '%';
+    meter.append(fill);
+    const row = el('div', 'engine');
+    row.append(el('span', null, name), meter, el('span', null, Math.round(v) + ' %'));
+    return row;
+  }));
+  const idle = list.filter(([, v]) => v == null || v < 0.5).map(([name]) => name);
+  text('engines-idle', idle.length ? 'Idle: ' + idle.join(', ') : 'Every engine is busy');
+
+  if (lastGpuPrograms) renderGpuPrograms(lastGpuPrograms);
+
+  $('gpu-specs').replaceChildren(...[
+    ['Driver', r.driver],
+    ['Video memory', total && gib(total, 0) + ' GB'],
+    ['Max core clock', maxG && maxG.toFixed(2) + ' GHz'],
+    ['Max memory clock', r.max_mem_clock_mhz && (r.max_mem_clock_mhz / 1000).toFixed(1) + ' GHz'],
+    ['Power limit', PL && Math.round(PL) + ' W' + (range ? ` (range ${range})` : '')],
+    ['Default power limit', PL && r.default_power_limit_w && Math.round(r.default_power_limit_w) !== Math.round(PL) && Math.round(r.default_power_limit_w) + ' W'],
+    ['Fastest PCIe link', r.pcie_max],
+  ].filter(([, v]) => v).map(([k, v]) => pair(k, v)));
 }
 
 // The breakdown's rows: [key, label, explanation], with group headers in between.
@@ -820,35 +1051,42 @@ function go(name) {
   window.scrollTo(0, 0); // a page opens at its top, not at the last page's scroll
   document.querySelectorAll('.tabs a').forEach(a => a.setAttribute('aria-current', a.hash === '#' + page ? 'page' : 'false'));
   // The sampler adds the page's extra data (processes, modules, adapter details) only while it is open.
-  if (tauri) invoke('set_page', { page: ['cpu', 'memory', 'network'].includes(page) ? page : '' });
+  if (tauri) invoke('set_page', { page: ['cpu', 'gpu', 'memory', 'network'].includes(page) ? page : '' });
   if (page === 'settings') listScreens().catch(e => console.error(e));
   if (last) render(last);
 }
 
 window.addEventListener('hashchange', () => go(location.hash.slice(1)));
 
-// ---------- Processor page controls ----------
+// ---------- Processor and Graphics page controls ----------
 
 const rerender = () => { if (last) render(last); };
 for (const [name, field] of [['core-metric', 'metric'], ['core-filter', 'filter']]) {
   document.querySelectorAll(`input[name="${name}"]`).forEach(r => r.addEventListener('change', () => { cpuView[field] = r.value; rerender(); }));
 }
 $('core-sort').addEventListener('change', e => { cpuView.sort = e.target.value; rerender(); });
-$('prog-filter').addEventListener('input', e => {
-  cpuView.query = e.target.value;
-  if (lastPrograms) renderPrograms(lastPrograms);
-});
+const cpuPrograms = () => { if (lastPrograms) renderPrograms(lastPrograms); };
+const gpuPrograms = () => { if (lastGpuPrograms) renderGpuPrograms(lastGpuPrograms); };
+$('prog-filter').addEventListener('input', e => { cpuView.query = e.target.value; cpuPrograms(); });
+$('gpu-prog-filter').addEventListener('input', e => { gpuView.query = e.target.value; gpuPrograms(); });
+document.querySelectorAll('input[name="gpu-engine"]').forEach(r => r.addEventListener('change', () => { gpuView.engine = r.value; gpuPrograms(); }));
+
 // A header click sorts on its column; a second click on the same column reverses the order.
-document.querySelectorAll('.prog-table th button').forEach(b => b.addEventListener('click', () => {
-  const same = cpuView.prog.key === b.dataset.key;
-  cpuView.prog = { key: b.dataset.key, dir: same ? (cpuView.prog.dir === 'asc' ? 'desc' : 'asc') : b.dataset.first };
-  document.querySelectorAll('.prog-table th').forEach(th => {
-    const button = th.querySelector('button'), on = button.dataset.key === cpuView.prog.key;
-    th.setAttribute('aria-sort', on ? (cpuView.prog.dir === 'asc' ? 'ascending' : 'descending') : 'none');
-    button.lastChild.textContent = on ? (cpuView.prog.dir === 'asc' ? '↑' : '↓') : '';
-  });
-  if (lastPrograms) renderPrograms(lastPrograms);
-}));
+function sortable(table, sort, redraw) {
+  const buttons = [...table.querySelectorAll('th button')];
+  buttons.forEach(b => b.addEventListener('click', () => {
+    sort.dir = sort.key === b.dataset.key ? (sort.dir === 'asc' ? 'desc' : 'asc') : b.dataset.first;
+    sort.key = b.dataset.key;
+    for (const button of buttons) {
+      const on = button.dataset.key === sort.key;
+      button.parentElement.setAttribute('aria-sort', on ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none');
+      button.lastChild.textContent = on ? (sort.dir === 'asc' ? '↑' : '↓') : '';
+    }
+    redraw();
+  }));
+}
+sortable($('prog-table'), cpuView.prog, cpuPrograms);
+sortable($('gpu-prog-table'), gpuView.prog, gpuPrograms);
 
 // ---------- settings ----------
 
@@ -962,7 +1200,7 @@ function demoSource() {
   const info = {
     version: 'demo', elevated: false, cpu_name: 'Demo processor', cores, tjmax: 100, cpu_base_mhz: 3000, cpu_max_mhz: 5000, cpu_e_max_mhz: 3800,
     temp_error: null, gpu_name: 'Demo graphics', vram_total: 12 * GIB, gpu_error: null, ram_total: 16 * GIB,
-    gpu_rated: { driver: '000.00', max_clock_mhz: 2800, max_mem_clock_mhz: 10000, default_power_limit_w: 250, pcie_max: 'Gen 4 ×16' },
+    gpu_rated: { driver: '000.00', max_clock_mhz: 2800, max_mem_clock_mhz: 10000, default_power_limit_w: 250, power_limit_min_w: 125, power_limit_max_w: 250, pcie_max: 'Gen 4 ×16' },
   };
   const rand = (a, b) => a + Math.random() * (b - a);
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -976,6 +1214,10 @@ function demoSource() {
     ['antivirus.exe', 2, 0.4, 0.35], ['dwm.exe', 1, 0.4, 0.15], ['notes.exe', 1, 0.02, 0.09], ['backup.exe', 1, 0.01, 0.12],
     ['cloudsync.exe', 2, 0.1, 0.18], ['updater.exe', 1, 0.01, 0.03], ['Corelume.exe', 1, 0.05, 0.04]]
     .map(([name, count, cpu, ram]) => ({ name, count, base: cpu, cpu, ram: ram * GIB }));
+  // Programs on the graphics card: name, instances, engine loads, video memory (GB); the game only plays in bursts.
+  const gpuProcs = [['game.exe', 1, { d3: 93, copy: 3 }, 7.1, true], ['browser.exe', 24, { d3: 4, decode: 12 }, 0.6], ['dwm.exe', 1, { d3: 5 }, 1.2],
+    ['chat.exe', 5, { d3: 1, decode: 2 }, 0.2], ['editor.exe', 12, { d3: 1 }, 0.15], ['Corelume.exe', 1, { d3: 0.3 }, 0.05]];
+  const noEngines = { d3: 0, compute: 0, copy: 0, encode: 0, decode: 0 };
   const memory = { installed: 16 * GIB, programs: 4.2 * GIB, compressed: 1.1 * GIB, nonpaged: 0.6 * GIB, paged: 0.5 * GIB,
     code: 0.05 * GIB, system_cache: 0.2 * GIB, modified: 0.2 * GIB, other: 1.9 * GIB, standby: 3.8 * GIB, free: 3.3 * GIB, reserved: 0.15 * GIB };
   function next() {
@@ -1005,6 +1247,10 @@ function demoSource() {
     d.tx += up;
     const read = diskBurst ? rand(300e6, 900e6) : rand(0, 2e6), write = diskBurst ? rand(50e6, 200e6) : rand(0, 1e6);
     for (const p of procs) p.cpu = p.base * (cpuBurst && p.name === 'editor.exe' ? 30 : 1) * rand(0.6, 1.4);
+    const gpuPrograms = gpuProcs.filter(p => !p[4] || gpuBurst).map(([name, count, e, mem]) => ({ name, count, mem: mem * GIB,
+      engines: { ...noEngines, ...Object.fromEntries(Object.entries(e).map(([k, v]) => [k, v * rand(0.85, 1.15)])) } }));
+    const gpuEngines = { ...noEngines };
+    for (const p of gpuPrograms) for (const k in gpuEngines) gpuEngines[k] = Math.min(100, gpuEngines[k] + p.engines[k]);
     return {
       cpu, threads: d.threads, clock_ghz: d.clock, cpu_temp: d.pkg, core_temps: d.temps, ram_used: d.ram,
       core_clocks: d.threads.filter((_, i) => i < 2 * P ? i % 2 === 0 : true)
@@ -1017,10 +1263,12 @@ function demoSource() {
         { mount: 'C:', label: 'System', kind: 'SSD', fs: 'NTFS', removable: false, total: 1000e9, free: 412e9, read, write },
         { mount: 'D:', label: 'Data', kind: 'HDD', fs: 'NTFS', removable: false, total: 2000e9, free: 930e9, read: read / 4, write: 0 },
       ],
-      gpu: { load: g.load, temp: g.temp, vram_used: g.vram, power_w: g.power, power_limit_w: 250, clock_mhz: g.clock, mem_clock_mhz: g.load > 15 ? 10000 : 405,
-        fan: g.fan, encoder: 0, decoder: 0, pcie: g.load > 15 ? 'Gen 4 ×16' : 'Gen 1 ×16', held_by: g.load > 90 ? ['power limit'] : [] },
+      gpu: { load: g.load, temp: g.temp, temp_margin: Math.round(83 - g.temp), vram_used: g.vram, power_w: g.power, power_limit_w: 250, clock_mhz: g.clock,
+        mem_clock_mhz: g.load > 15 ? 10000 : 405, fan: g.fan, pstate: g.load > 15 ? 0 : 8, encoder: 0, decoder: Math.round(gpuEngines.decode),
+        pcie: g.load > 15 ? 'Gen 4 ×16' : 'Gen 1 ×16', held_by: g.load > 90 ? ['power limit'] : [] },
       detail: {
         programs: procs.map(p => ({ ...p })), top_ram: procs.toSorted((a, b) => b.ram - a.ram), memory,
+        gpu_programs: gpuPrograms, gpu_engines: gpuEngines,
         modules: [1, 2].map(n => ({ slot: 'DIMM ' + n, size_mb: 8192, kind: 'DDR5', speed: 5600, configured: 5600, maker: 'Example', part: 'EX-DDR5-8G' })),
         adapters: [{ name: 'Ethernet', description: 'Demo network adapter', mac: '00-00-00-00-00-00', link_bps: 1e9, ips: ['192.0.2.20'] }],
       },

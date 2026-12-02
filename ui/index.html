@@ -164,7 +164,7 @@
             <span class="sub" id="prog-hint"></span>
             <input type="search" class="search" id="prog-filter" placeholder="Filter programs" aria-label="Filter programs by name" autocomplete="off" spellcheck="false">
           </div>
-          <table class="table prog-table">
+          <table class="table prog-table" id="prog-table">
             <thead><tr>
               <th aria-sort="none"><button type="button" data-key="name" data-first="asc">Program<span aria-hidden="true"></span></button></th>
               <th class="num" aria-sort="none"><button type="button" data-key="count" data-first="desc">Instances<span aria-hidden="true"></span></button></th>
@@ -184,31 +184,81 @@
       </section>
     </section>
 
-    <!-- Graphics -->
+    <!-- Graphics: the Processor page's layout. What the card is doing and why, four readings,
+         the secondary ones, what held it back second by second, video memory beside the engines,
+         programs, specifications. The readings, the strip and the program rows are built by the script. -->
     <section class="page detail" id="page-gpu" aria-label="Graphics" hidden>
-      <section class="card span-all gpu-card">
-        <div class="card-head"><h2 class="gpu-name">Graphics</h2></div>
-        <div class="figures">
-          <div class="fig"><span class="label">Load</span><span class="value"><b id="p-gpu-load">–</b><i>%</i></span></div>
-          <div class="fig"><span class="label">Temperature</span><span class="value"><b id="p-gpu-temp">–</b><i class="tu">°C</i><span class="state" id="p-gpu-temp-state" hidden></span></span></div>
-          <div class="fig"><span class="label">Power</span><span class="value"><b id="p-gpu-power">–</b><i id="p-gpu-power-limit">W</i></span></div>
-          <div class="fig"><span class="label">Core clock</span><span class="value"><b id="p-gpu-clock">–</b><i>MHz</i></span></div>
-          <div class="fig"><span class="label">Memory clock</span><span class="value"><b id="p-gpu-mem-clock">–</b><i>MHz</i></span></div>
-          <div class="fig"><span class="label">Fan</span><span class="value"><b id="p-gpu-fan">–</b><i>%</i></span></div>
-        </div>
+      <section class="card span-all status-card gpu-card" id="gpu-status-card">
+        <div class="card-head"><h2 class="gpu-name">Graphics</h2><span class="sub" id="gpu-head-sub"></span></div>
         <p class="note gpu-note" hidden></p>
+        <div class="status normal" id="gpu-status">
+          <span class="status-icon" aria-hidden="true"></span>
+          <b id="gpu-verdict">–</b>
+          <span class="why" id="gpu-why"></span>
+        </div>
       </section>
-      <section class="card"><h3>Load</h3><canvas class="chart" data-series="gpu" role="img" aria-label="Graphics load"></canvas></section>
-      <section class="card"><h3>Temperature</h3><canvas class="chart" data-series="gpu-temp" data-fmt="temp" role="img" aria-label="Graphics temperature"></canvas></section>
-      <section class="card"><h3>Power</h3><canvas class="chart" data-series="gpu-power" data-fmt="watts" data-max="gpu-power" role="img" aria-label="Graphics power"></canvas></section>
-      <section class="card"><h3>Video memory</h3><canvas class="chart" data-series="vram" data-fmt="gib" data-max="vram" role="img" aria-label="Video memory in use"></canvas></section>
-      <section class="card">
-        <h3>Right now</h3>
-        <dl class="specs" id="gpu-now"></dl>
+
+      <div class="kpis span-all gpu-only" id="gpu-kpis"></div>
+
+      <section class="card span-all secondary-line gpu-only" aria-label="Other readings"><dl id="gpu-secondary"></dl></section>
+
+      <section class="card span-all held-card gpu-only" aria-labelledby="held-title">
+        <div class="head-wrap">
+          <h2 id="held-title">Held back</h2>
+          <span class="sub">Last 2 minutes, one mark per second</span>
+          <span class="held-at" id="held-at"></span>
+        </div>
+        <div class="held-strip" id="held-strip" role="img"></div>
+        <div class="held-axis" aria-hidden="true"><span>2 min ago</span><span>1 min ago</span><span>now</span></div>
+        <div class="held-legend" role="group" aria-label="Pick out a reason" id="held-legend"></div>
+        <p class="hint">Grey is normal: a card at its power limit in a game is doing its job. Orange marks what is not normal: heat, or the hardware stepping in.</p>
       </section>
-      <section class="card">
-        <h3>Specifications</h3>
-        <dl class="specs" id="gpu-specs"></dl>
+
+      <div class="split span-all gpu-only">
+        <section class="card vram-card" aria-labelledby="vram-title">
+          <div class="head-wrap"><h2 id="vram-title">Video memory</h2><span class="sub" id="vram-free"></span></div>
+          <div class="value"><b id="vram-now">–</b><i id="vram-of">GB</i></div>
+          <div class="meter big-meter" aria-hidden="true"><i id="vram-bar"></i></div>
+          <canvas class="spark" id="vram-spark" aria-hidden="true"></canvas>
+          <p class="mm" id="vram-mm"></p>
+        </section>
+        <section class="card engines-card" aria-labelledby="engines-title">
+          <div class="head-wrap"><h2 id="engines-title">Engines</h2><span class="sub">What the card is doing, all programs together</span></div>
+          <div class="engines" id="engines"></div>
+          <p class="hint" id="engines-idle"></p>
+        </section>
+      </div>
+
+      <section class="card span-all programs-card gpu-only" aria-labelledby="gpu-programs-title">
+        <div class="head-wrap">
+          <h2 id="gpu-programs-title">Programs</h2>
+          <span class="sub" id="gpu-prog-hint"></span>
+          <div class="controls">
+            <span class="segmented" role="radiogroup" aria-label="Show programs using">
+              <label><input type="radio" name="gpu-engine" value="all" checked><span>All</span></label>
+              <label><input type="radio" name="gpu-engine" value="d3"><span>3D</span></label>
+              <label><input type="radio" name="gpu-engine" value="video"><span>Video</span></label>
+              <label><input type="radio" name="gpu-engine" value="compute"><span>Compute</span></label>
+            </span>
+            <input type="search" class="search" id="gpu-prog-filter" placeholder="Filter programs" aria-label="Filter programs by name" autocomplete="off" spellcheck="false">
+          </div>
+        </div>
+        <table class="table prog-table" id="gpu-prog-table">
+          <thead><tr>
+            <th aria-sort="none"><button type="button" data-key="name" data-first="asc">Program<span aria-hidden="true"></span></button></th>
+            <th class="num" aria-sort="none"><button type="button" data-key="count" data-first="desc">Instances<span aria-hidden="true"></span></button></th>
+            <th aria-sort="descending"><button type="button" data-key="gpu" data-first="desc">GPU (%)<span aria-hidden="true">↓</span></button></th>
+            <th class="num" aria-sort="none"><button type="button" data-key="mem" data-first="desc">Video memory (MB)<span aria-hidden="true"></span></button></th>
+          </tr></thead>
+          <tbody id="gpu-prog-rows"></tbody>
+        </table>
+        <p class="hint" id="gpu-prog-empty" hidden></p>
+        <p class="hint">GPU: the program's busiest engine, named beside it, as in Task Manager. Video memory: dedicated memory. Instances of one program are added together.</p>
+      </section>
+
+      <section class="card span-all specs-line gpu-only" aria-labelledby="gpu-specs-title">
+        <h2 id="gpu-specs-title">Specifications</h2>
+        <dl id="gpu-specs"></dl>
       </section>
     </section>
 

@@ -56,6 +56,9 @@ const tempText = c => temp(c) + ' ' + tempUnit();
 const STATES = [null, ['warning', 'Warm'], ['serious', 'Hot'], ['critical', 'At the limit']];
 const GPU_LIMITS = [75, 83, 88]; // warning / serious / critical, °C (RTX 40 throttles near 90)
 const tempState = (t, limits) => STATES[limits.filter(limit => t >= limit).length];
+// The card's own steps when the driver gives its margin below the limit (15, 7 and 2 °C left,
+// as for the CPU's TjMax); the fixed ones on drivers without it.
+const gpuLimits = g => (g?.temp != null && g.temp_margin != null ? [15, 7, 2].map(left => g.temp + g.temp_margin - left) : GPU_LIMITS);
 
 // ---------- history series, shared by every chart that shows the same measure ----------
 

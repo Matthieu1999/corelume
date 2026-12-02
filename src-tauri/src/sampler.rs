@@ -1,6 +1,6 @@
 //! Gathers every source into one `Sample` per tick, plus the static `Info` sent once.
 
-use crate::win::{clock::Clock, cpu_temp, gpu, memory, net, topology};
+use crate::win::{clock::Clock, cpu_temp, gpu, gpu_use, memory, net, topology};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -98,6 +98,22 @@ pub struct Detail {
     pub memory: Option<memory::Breakdown>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub adapters: Option<Vec<net::Details>>,
+    /// Graphics page: every program using the graphics card, and the card's engine loads.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gpu_programs: Option<Vec<GpuProc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gpu_engines: Option<gpu_use::Engines>,
+}
+
+/// A program's use of the graphics card, its instances added together like Task Manager's rows.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct GpuProc {
+    pub name: String,
+    pub count: u32,
+    /// Engine loads in %, each capped at 100.
+    pub engines: gpu_use::Engines,
+    /// Dedicated video memory, bytes.
+    pub mem: u64,
 }
 
 /// Processes grouped by executable name, like Task Manager's app rows.
@@ -130,6 +146,8 @@ pub struct Sampler {
     modules: Option<Vec<memory::Module>>,
     /// Opened the first time the Memory page is shown.
     mem_counters: Option<memory::Counters>,
+    /// Opened the first time the Graphics page is shown.
+    gpu_use: Option<gpu_use::GpuUse>,
 }
 
 impl Sampler {
@@ -175,6 +193,7 @@ impl Sampler {
             net_tx: 0,
             modules: None,
             mem_counters: None,
+            gpu_use: None,
         };
         Ok((sampler, info))
     }
@@ -255,6 +274,13 @@ impl Sampler {
                 })
             }
             "network" => Some(Detail { adapters: Some(net::details(&luids)), ..Detail::default() }),
+            "gpu" => {
+                if self.gpu_use.is_none() {
+                    self.gpu_use = gpu_use::GpuUse::new();
+                }
+                let read = self.gpu_use.as_mut().and_then(gpu_use::GpuUse::read);
+                read.map(|(procs, engines)| Detail { gpu_programs: Some(self.gpu_programs(procs)), gpu_engines: Some(engines), ..Detail::default() })
+            }
             _ => None,
         };
 
@@ -298,6 +324,28 @@ impl Sampler {
             e.count += 1;
             e.cpu += p.cpu_usage() / threads;
             e.ram += p.memory();
+        }
+        by_name.into_values().collect()
+    }
+}
+
+impl Sampler {
+    /// Names the processes using the card and adds up the instances of one program.
+    fn gpu_programs(&mut self, procs: Vec<gpu_use::ProcUse>) -> Vec<GpuProc> {
+        self.sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+        let mut by_name: HashMap<String, GpuProc> = HashMap::new();
+        for (pid, e, mem) in procs {
+            let busy = e.d3.max(e.compute).max(e.copy).max(e.encode).max(e.decode);
+            if pid == 0 || (mem == 0 && busy < 0.05) {
+                continue;
+            }
+            let name = self.sys.process(sysinfo::Pid::from_u32(pid)).map_or_else(|| format!("Process {pid}"), |p| p.name().to_string_lossy().into_owned());
+            let p = by_name.entry(name.clone()).or_insert(GpuProc { name, count: 0, engines: gpu_use::Engines::default(), mem: 0 });
+            p.count += 1;
+            p.mem += mem;
+            let t = &mut p.engines;
+            (t.d3, t.compute, t.copy, t.encode, t.decode) =
+                ((t.d3 + e.d3).min(100.0), (t.compute + e.compute).min(100.0), (t.copy + e.copy).min(100.0), (t.encode + e.encode).min(100.0), (t.decode + e.decode).min(100.0));
         }
         by_name.into_values().collect()
     }
@@ -382,6 +430,18 @@ mod tests {
         println!("max turbo P {:?} E {:?} MHz, base {:?} MHz", info.cpu_max_mhz, info.cpu_e_max_mhz, info.cpu_base_mhz);
         let programs = sampler.tick("cpu").detail.unwrap().programs.unwrap();
         println!("{} programs, busiest {:?}", programs.len(), programs.iter().take(5).map(|p| (&p.name, p.count, p.cpu, p.ram >> 20)).collect::<Vec<_>>());
+        if let Some(g) = &s.gpu {
+            println!("gpu margin {:?} °C, pstate {:?}, rated {:?}", g.temp_margin, g.pstate, info.gpu_rated.as_ref().map(|r| (r.power_limit_min_w, r.power_limit_max_w)));
+        }
+        sampler.tick("gpu");
+        std::thread::sleep(std::time::Duration::from_millis(1000));
+        let at = std::time::Instant::now();
+        let gd = sampler.tick("gpu").detail.unwrap();
+        println!("gpu page tick {:?}", at.elapsed());
+        println!("gpu engines {:?}", gd.gpu_engines);
+        let mut gp = gd.gpu_programs.unwrap();
+        gp.sort_by_key(|p| std::cmp::Reverse(p.mem));
+        println!("{} gpu programs: {:?}", gp.len(), gp.iter().take(6).map(|p| (&p.name, p.count, p.mem >> 20, p.engines.d3, p.engines.decode)).collect::<Vec<_>>());
         let net = sampler.tick("network").detail.unwrap().adapters.unwrap();
         println!("adapters {:?}", net.iter().map(|a| (&a.name, &a.description, a.link_bps, &a.ips)).collect::<Vec<_>>());
         assert!(!info.cores.is_empty());

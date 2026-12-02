@@ -394,6 +394,72 @@ main { flex: 1; display: flex; flex-direction: column; min-height: 0; }
   .prog-table th, .prog-table td, .prog-table .num { padding-right: 8px; }
   .cpu-cell { min-width: 64px; gap: 6px; }
 }
+/* Narrow Graphics table: the engine stays in the Engines card and the filter chips. */
+@container (max-width: 560px) {
+  .prog-table .engine-tag { display: none; }
+  .prog-table th button { white-space: normal; text-align: left; }
+}
+
+/* Graphics page. Without an NVIDIA card only the status card stays, with its note. */
+#page-gpu.no-gpu .gpu-only { display: none; }
+.secondary-line { padding: 10px 16px; }
+.secondary-line dl { margin: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 28px; font-size: 12px; }
+.secondary-line dl div { display: flex; gap: 5px; align-items: baseline; }
+.secondary-line dt { color: var(--ink-3); }
+.secondary-line dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+.secondary-line dd small { color: var(--ink-3); font-weight: 400; font-size: 12px; margin-left: 4px; }
+
+/* Held back: one mark per second, coloured by what held the card back; grey is normal. */
+.held-at { margin-left: auto; font-size: 12px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.held-at b { color: var(--ink-1); font-weight: 600; }
+.held-strip { display: flex; gap: 1px; height: 30px; cursor: crosshair; }
+.held-strip i { flex: 1; border-radius: 2px; background: var(--accent-track); }
+.held-strip i.power { background: var(--ink-2); }
+.held-strip i.heat { background: var(--serious); }
+.held-strip i.hw { background: var(--warning); }
+.held-strip i.empty { background: transparent; }
+.held-strip i.dim { opacity: 0.18; }
+.held-strip i.at { box-shadow: 0 0 0 1px var(--ink-1); }
+.held-axis { display: flex; justify-content: space-between; margin-top: -6px; color: var(--ink-3); font-size: 11px; }
+.held-legend { display: flex; flex-wrap: wrap; gap: 8px; }
+.held-legend button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-1);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.held-legend button:hover { background: var(--hover); }
+.held-legend button[aria-pressed="true"] { border-color: var(--ink-1); background: var(--chip); }
+.held-legend button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.held-legend button b { color: var(--ink-2); font-weight: 600; font-variant-numeric: tabular-nums; }
+.held-legend .swatch { width: 10px; height: 10px; border-radius: 2px; background: var(--accent-track); }
+.held-legend .swatch.power { background: var(--ink-2); }
+.held-legend .swatch.heat { background: var(--serious); }
+.held-legend .swatch.hw { background: var(--warning); }
+
+/* Video memory beside the engines. */
+.vram-card { flex: 3 1 460px; gap: 10px; }
+.engines-card { flex: 2 1 340px; gap: 10px; }
+.vram-card .value b { font-size: 32px; line-height: 1; }
+.vram-card .value i { font-size: 14px; }
+.big-meter { height: 10px; border-radius: 5px; }
+.big-meter i { border-radius: 5px; }
+.engines { display: flex; flex-direction: column; gap: 10px; }
+.engine { display: grid; grid-template-columns: 110px minmax(0, 1fr) 44px; gap: 10px; align-items: center; font-size: 12px; }
+.engine .meter { height: 6px; }
+.engine span:last-child { text-align: right; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.engines-card .hint { margin-top: auto; font-size: 11px; }
+.prog-table .engine-tag { width: 86px; color: var(--ink-3); font-size: 11px; text-align: left; }
+#gpu-prog-table .cpu-cell { min-width: 220px; }
+@container (max-width: 560px) { #gpu-prog-table .cpu-cell { min-width: 64px; } }
 
 /* Specifications: one line of label and value pairs. */
 .specs-line { flex-direction: row; flex-wrap: wrap; align-items: baseline; gap: 6px 24px; padding: 12px 16px; }

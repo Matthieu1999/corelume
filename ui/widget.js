@@ -18,7 +18,7 @@ const WIDGETS = {
     fill: s => {
       const g = s.gpu || {};
       return [fixed(g.load), '%', g.temp == null ? '' : tempText(g.temp),
-        [g.power_w != null && Math.round(g.power_w) + ' W', g.vram_used != null && `${gib(g.vram_used)} of ${gib(info.vram_total, 0)} GB`], tempState(g.temp ?? 0, GPU_LIMITS)];
+        [g.power_w != null && Math.round(g.power_w) + ' W', g.vram_used != null && `${gib(g.vram_used)} of ${gib(info.vram_total, 0)} GB`], tempState(g.temp ?? 0, gpuLimits(g))];
     },
   },
   memory: {
