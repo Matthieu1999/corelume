@@ -18,6 +18,8 @@ pub struct Info {
     pub tjmax: Option<u32>,
     pub cpu_base_mhz: Option<u32>,
     pub cpu_max_mhz: Option<u32>,
+    /// E-cores' best turbo on hybrid CPUs; `cpu_max_mhz` is the P-cores'.
+    pub cpu_e_max_mhz: Option<u32>,
     pub temp_error: Option<String>,
     pub gpu_name: Option<String>,
     pub vram_total: Option<u64>,
@@ -87,7 +89,7 @@ pub struct DiskSample {
 #[derive(Serialize, Clone, Default)]
 pub struct Detail {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub top_cpu: Option<Vec<Proc>>,
+    pub programs: Option<Vec<Proc>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub top_ram: Option<Vec<Proc>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -110,9 +112,8 @@ pub struct Proc {
     pub ram: u64,
 }
 
-/// Rows in the busiest-programs list (CPU page) and the largest-programs list (Memory page,
-/// a taller card).
-const TOP_CPU: usize = 8;
+/// Rows in the largest-programs list (Memory page). The CPU page gets every program, busiest
+/// first, so its table can sort on any column and find any program by name.
 const TOP_RAM: usize = 15;
 
 pub struct Sampler {
@@ -153,6 +154,7 @@ impl Sampler {
             tjmax: rated.as_ref().map(|r| r.tjmax),
             cpu_base_mhz: rated.as_ref().and_then(|r| r.base_mhz),
             cpu_max_mhz: rated.as_ref().and_then(|r| r.max_mhz),
+            cpu_e_max_mhz: rated.as_ref().and_then(|r| r.e_max_mhz),
             temp_error,
             gpu_name,
             vram_total,
@@ -230,7 +232,7 @@ impl Sampler {
         disks.sort_by(|a, b| a.mount.cmp(&b.mount));
 
         let detail = match page {
-            "cpu" => Some(Detail { top_cpu: Some(top(self.processes(), TOP_CPU, |p| p.cpu)), ..Detail::default() }),
+            "cpu" => Some(Detail { programs: Some(top(self.processes(), usize::MAX, |p| p.cpu)), ..Detail::default() }),
             "memory" => {
                 if self.mem_counters.is_none() {
                     self.mem_counters = memory::Counters::new();
@@ -377,6 +379,9 @@ mod tests {
         println!("modules {:?}", detail.modules);
         println!("breakdown {:?}", detail.memory);
         println!("top ram {:?}", detail.top_ram.unwrap().iter().map(|p| (&p.name, p.count, p.ram >> 20)).collect::<Vec<_>>());
+        println!("max turbo P {:?} E {:?} MHz, base {:?} MHz", info.cpu_max_mhz, info.cpu_e_max_mhz, info.cpu_base_mhz);
+        let programs = sampler.tick("cpu").detail.unwrap().programs.unwrap();
+        println!("{} programs, busiest {:?}", programs.len(), programs.iter().take(5).map(|p| (&p.name, p.count, p.cpu, p.ram >> 20)).collect::<Vec<_>>());
         let net = sampler.tick("network").detail.unwrap().adapters.unwrap();
         println!("adapters {:?}", net.iter().map(|a| (&a.name, &a.description, a.link_bps, &a.ips)).collect::<Vec<_>>());
         assert!(!info.cores.is_empty());

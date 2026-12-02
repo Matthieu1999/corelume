@@ -53,7 +53,7 @@ const tempUnit = () => (unitF ? '°F' : '°C');
 const temp = c => (c == null ? '–' : Math.round(tempValue(c)).toString());
 const tempText = c => temp(c) + ' ' + tempUnit();
 
-const STATES = [null, ['warning', 'Hot'], ['serious', 'Very hot'], ['critical', 'Critical']];
+const STATES = [null, ['warning', 'Warm'], ['serious', 'Hot'], ['critical', 'At the limit']];
 const GPU_LIMITS = [75, 83, 88]; // warning / serious / critical, °C (RTX 40 throttles near 90)
 const tempState = (t, limits) => STATES[limits.filter(limit => t >= limit).length];
 
@@ -83,9 +83,10 @@ function hexAlpha(hex, a) {
 }
 
 // max: a number, 'auto' (rounded up from the data) or a function returning one.
-// bare: a sparkline for widgets, with no axes, labels or hover.
-function chart(canvas, key, { max = 100, fmt = pct, bare = false } = {}) {
-  const c = { el: canvas, ctx: canvas.getContext('2d'), key, max, fmt, bare, hover: null };
+// min: the bottom of the scale, a number or a function (sparklines fitted to their data).
+// bare: a sparkline, with no axes, labels or hover.
+function chart(canvas, key, { max = 100, min = 0, fmt = pct, bare = false } = {}) {
+  const c = { el: canvas, ctx: canvas.getContext('2d'), key, max, min, fmt, bare, hover: null };
   if (!bare) {
     canvas.addEventListener('pointermove', e => { c.hover = { x: e.offsetX, cx: e.clientX, cy: e.clientY }; draw(c); });
     canvas.addEventListener('pointerleave', () => { c.hover = null; $('tip').hidden = true; draw(c); });
@@ -113,6 +114,8 @@ function draw(c) {
   ctx.clearRect(0, 0, w, h);
 
   const max = typeof c.max === 'function' ? c.max() : c.max === 'auto' ? niceMax(Math.max(1, ...data)) : c.max;
+  const lo = typeof c.min === 'function' ? c.min() : c.min;
+  if (!(max > lo)) return;
   ctx.font = `10px ${FONT}`;
   const ticks = c.bare ? [] : [0, max / 2, max].map(t => [t, c.fmt(t).replace('.0 ', ' ')]);
   // The plot starts right after the widest tick label, so labels like "50 MB/s" never clip.
@@ -120,7 +123,7 @@ function draw(c) {
   const R = c.bare ? 4 : 8, T = c.bare ? 4 : 6, B = c.bare ? 2 : 18;
   const pw = w - L - R, ph = h - T - B;
   const x = i => L + (i + HISTORY - data.length) * pw / (HISTORY - 1);
-  const y = v => T + ph - Math.min(v, max) / max * ph;
+  const y = v => T + ph - (Math.min(Math.max(v, lo), max) - lo) / (max - lo) * ph;
 
   ctx.lineWidth = 1;
   ctx.textAlign = 'right';

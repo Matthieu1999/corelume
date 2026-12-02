@@ -104,35 +104,83 @@
       </section>
     </section>
 
-    <!-- Processor -->
+    <!-- Processor: what it is doing and why, four readings, cores and programs, specifications.
+         The readings, the core map and the program rows are built by the script. -->
     <section class="page detail" id="page-cpu" aria-label="Processor" hidden>
-      <section class="card span-all">
+      <section class="card span-all status-card" id="cpu-status-card">
         <div class="card-head"><h2 class="cpu-name">Processor</h2><span class="sub cpu-topo"></span></div>
-        <div class="figures">
-          <div class="fig"><span class="label">Load</span><span class="value"><b id="p-cpu-load">–</b><i>%</i></span></div>
-          <div class="fig"><span class="label">Package</span><span class="value"><b id="p-cpu-temp">–</b><i class="tu">°C</i><span class="state" id="p-cpu-temp-state" hidden></span></span></div>
-          <div class="fig"><span class="label">Power</span><span class="value"><b id="p-cpu-power">–</b><i>W</i><span class="state" id="p-cpu-limit" hidden></span></span></div>
-          <div class="fig"><span class="label">Clock</span><span class="value"><b id="p-cpu-clock">–</b><i>GHz</i></span></div>
-          <div class="fig"><span class="label">Voltage (VID)</span><span class="value"><b id="p-cpu-vid">–</b><i>V</i></span></div>
-        </div>
         <p class="note cpu-note" hidden></p>
+        <div class="status normal" id="cpu-status">
+          <span class="status-icon" aria-hidden="true"></span>
+          <b id="cpu-verdict">–</b>
+          <span class="why" id="cpu-why"></span>
+          <span class="past" id="cpu-past"></span>
+        </div>
       </section>
-      <section class="card"><h3>Load</h3><canvas class="chart" data-series="cpu" role="img" aria-label="Processor load"></canvas></section>
-      <section class="card"><h3>Package temperature</h3><canvas class="chart" data-series="cpu-temp" data-fmt="temp" role="img" aria-label="Package temperature"></canvas></section>
-      <section class="card"><h3>Package power</h3><canvas class="chart" data-series="cpu-power" data-fmt="watts" data-max="auto" role="img" aria-label="Package power"></canvas></section>
-      <section class="card"><h3>Average clock</h3><canvas class="chart" data-series="cpu-clock" data-fmt="ghz" data-max="cpu-max" role="img" aria-label="Average clock"></canvas></section>
-      <section class="card span-2 rows-2">
-        <h3>Cores</h3>
-        <table class="table">
-          <thead><tr><th>Core</th><th>Load</th><th class="num">Clock</th><th class="num">Temperature</th></tr></thead>
-          <tbody id="core-rows"></tbody>
-        </table>
-      </section>
-      <section class="card">
-        <h3>Specifications</h3>
-        <dl class="specs" id="cpu-specs"></dl>
-        <h3>Busiest programs</h3>
-        <table class="table"><tbody id="top-cpu"></tbody></table>
+
+      <div class="kpis span-all" id="cpu-kpis"></div>
+
+      <div class="split span-all">
+        <section class="card cores-card" aria-labelledby="cores-title">
+          <div class="head-wrap">
+            <h2 id="cores-title">Cores</h2>
+            <span class="sub" id="core-summary"></span>
+            <div class="controls">
+              <span class="segmented" role="radiogroup" aria-label="Colour the cores by">
+                <label><input type="radio" name="core-metric" value="load" checked><span>Load</span></label>
+                <label><input type="radio" name="core-metric" value="clock"><span>Clock</span></label>
+                <label><input type="radio" name="core-metric" value="temp"><span>Temperature</span></label>
+              </span>
+              <span class="segmented" role="radiogroup" aria-label="Show cores" id="core-filter">
+                <label><input type="radio" name="core-filter" value="all" checked><span>All</span></label>
+                <label><input type="radio" name="core-filter" value="P"><span>P-cores</span></label>
+                <label><input type="radio" name="core-filter" value="E"><span>E-cores</span></label>
+              </span>
+              <label class="sort-label">Sort
+                <select id="core-sort">
+                  <option value="order">Core order</option>
+                  <option value="load">Load, highest first</option>
+                  <option value="clock">Clock, highest first</option>
+                  <option value="temp">Temperature, highest first</option>
+                </select>
+              </label>
+            </div>
+          </div>
+          <div class="core-map" id="core-map"></div>
+          <div class="legend">
+            <span class="ramp-legend"><span id="legend-lo"></span><span class="ramp" aria-hidden="true"></span><span id="legend-hi"></span></span>
+            <span>Bars under each core: load per thread</span>
+            <span id="cluster-hint">The four E-cores of a cluster share one temperature sensor</span>
+          </div>
+          <div class="core-detail">
+            <p class="who"><b id="core-who"></b><small id="core-kind"></small></p>
+            <dl class="facts" id="core-facts"></dl>
+          </div>
+        </section>
+
+        <section class="card programs-card" aria-labelledby="programs-title">
+          <div class="head-wrap">
+            <h2 id="programs-title">Programs</h2>
+            <span class="sub" id="prog-hint"></span>
+            <input type="search" class="search" id="prog-filter" placeholder="Filter programs" aria-label="Filter programs by name" autocomplete="off" spellcheck="false">
+          </div>
+          <table class="table prog-table">
+            <thead><tr>
+              <th aria-sort="none"><button type="button" data-key="name" data-first="asc">Program<span aria-hidden="true"></span></button></th>
+              <th class="num" aria-sort="none"><button type="button" data-key="count" data-first="desc">Instances<span aria-hidden="true"></span></button></th>
+              <th aria-sort="descending"><button type="button" data-key="cpu" data-first="desc">CPU (%)<span aria-hidden="true">↓</span></button></th>
+              <th class="num" aria-sort="none"><button type="button" data-key="mem" data-first="desc">Memory (MB)<span aria-hidden="true"></span></button></th>
+            </tr></thead>
+            <tbody id="prog-rows"></tbody>
+          </table>
+          <p class="hint" id="prog-empty" hidden></p>
+          <p class="hint">CPU: share of the whole processor. Memory: working set. Instances of one program are added together.</p>
+        </section>
+      </div>
+
+      <section class="card span-all specs-line" aria-labelledby="cpu-specs-title">
+        <h2 id="cpu-specs-title">Specifications</h2>
+        <dl id="cpu-specs"></dl>
       </section>
     </section>
 

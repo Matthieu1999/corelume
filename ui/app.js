@@ -17,12 +17,10 @@ const FMT = {
   rate: v => rate(v).join(' '),
   temp: v => tempText(v),
   watts: v => Math.round(v) + ' W',
-  ghz: v => v.toFixed(1) + ' GHz',
   gib: v => gib(v, v >= 10 * GIB ? 0 : 1) + ' GB',
 };
 const autoMax = key => () => niceMax(Math.max(1, ...line(key)));
 const MAX = {
-  'cpu-max': () => (info?.cpu_max_mhz ? info.cpu_max_mhz / 1000 : 6),
   'gpu-power': () => last?.gpu?.power_limit_w || autoMax('gpu-power')(),
   vram: () => info?.vram_total || autoMax('vram')(),
   commit: () => last?.ram_commit_limit || autoMax('commit')(),
@@ -103,7 +101,6 @@ function setLimit(id, s) {
 // ---------- layout built once from the machine's Info ----------
 
 let tiles = [];
-let coreRows = [];
 
 function coreNames(cores) {
   const n = { P: 0, E: 0, C: 0 };
@@ -130,7 +127,7 @@ function setup(i) {
   notes('gpu-note', i.gpu_error);
   document.querySelectorAll('.gpu-card').forEach(c => c.classList.toggle('unavailable', !!i.gpu_error));
   buildCores(i.cores);
-  buildCoreRows(i.cores);
+  buildCpuPage(i.cores);
   const r = i.gpu_rated || {};
   specs('gpu-specs', [
     ['Name', i.gpu_name], ['Driver', r.driver], ['Video memory', i.vram_total && Math.round(i.vram_total / GIB) + ' GB'],
@@ -178,22 +175,255 @@ function buildCores(cores) {
   root.style.setProperty('--cols', Math.min(cols, 16));
 }
 
-function buildCoreRows(cores) {
+// ---------- Processor page: built once from Info, filled by renderCpu ----------
+
+// The page's controls: what colours the core map, which cores it shows and in what order,
+// the core in the detail panel (null: the hottest), and the programs table's order and filter.
+const cpuView = { metric: 'load', filter: 'all', sort: 'order', core: null, prog: { key: 'cpu', dir: 'desc' }, query: '' };
+const PROGRAM_ROWS = 25;
+let kpis = null;
+let coreTiles = [];
+let mapKey = null;
+let mapSubs = [];
+let lastPrograms = null;
+
+const avg = a => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : null);
+const known = a => a.filter(v => v != null);
+const isHybrid = () => info.cores.some(c => c.kind === 'E');
+// Each core type has its own best turbo; null when the processor does not tell.
+const maxMhzOf = c => (c.kind === 'E' ? info.cpu_e_max_mhz : info.cpu_max_mhz) || null;
+const coreLoad = (s, c) => avg(c.threads.map(th => s.threads[th] ?? 0));
+const ghz = mhz => (mhz / 1000).toFixed(2);
+const tempDelta = d => Math.round(unitF ? d * 9 / 5 : d) + ' ' + tempUnit();
+const programName = p => p.name.replace(/\.exe$/i, '');
+
+// Series only this page charts: the main cores' average clock (P-cores on a hybrid CPU),
+// whether the CPU was held back, and each core's load for its 2-minute peak.
+function recordCpu(s) {
+  const main = isHybrid() ? 'P' : 'C';
+  const clocks = known(info.cores.map((c, i) => (c.kind === main ? s.core_clocks[i] : null)));
+  add('cpu-main-clock', clocks.length ? avg(clocks) / 1000 : null);
+  add('cpu-limit', s.cpu_limit);
+  info.cores.forEach((c, i) => add('core-load:' + i, coreLoad(s, c)));
+}
+
+function recordAll(s) {
+  record(s, info);
+  recordCpu(s);
+}
+
+function kpiCard(label) {
+  const sub = el('span', 'sub'), state = el('span', 'state');
+  state.hidden = true;
+  const head = el('div', 'kpi-head');
+  head.append(el('h3', null, label), sub, state);
+  const v = el('b', null, '–'), unit = el('i');
+  const value = el('div', 'value');
+  value.append(v, unit);
+  const zone = el('span', 'zone'), fill = el('span', 'fill'), tick = el('span', 'tick');
+  const gauge = el('div', 'gauge');
+  gauge.setAttribute('aria-hidden', 'true');
+  gauge.append(zone, fill, tick);
+  const lo = el('span'), tickLabel = el('span', 'tick-label'), hi = el('span');
+  const scale = el('div', 'gauge-scale');
+  scale.append(lo, tickLabel, hi);
+  const spark = el('canvas', 'spark');
+  spark.setAttribute('aria-hidden', 'true');
+  const note = el('p', 'kpi-note'), mm = el('p', 'mm');
+  const card = el('section', 'card kpi');
+  card.setAttribute('aria-label', label);
+  card.append(head, value, gauge, scale, note, spark, mm);
+  $('cpu-kpis').append(card);
+  return { sub, state, v, unit, zone, fill, tick, scale, lo, tickLabel, hi, note, mm, spark };
+}
+
+function buildCpuPage(cores) {
+  if (!kpis) {
+    const fitted = key => ({ min: () => Math.min(...known(line(key))) - 4, max: () => Math.max(...known(line(key))) + 4 });
+    kpis = { load: kpiCard('Load'), temp: kpiCard('Temperature'), power: kpiCard('Power'), clock: kpiCard('Clock') };
+    chart(kpis.load.spark, 'cpu', { bare: true });
+    chart(kpis.temp.spark, 'cpu-temp', { bare: true, ...fitted('cpu-temp') });
+    chart(kpis.power.spark, 'cpu-power', { bare: true, max: () => Math.max(10, last?.cpu_pl1 ?? 0, ...known(line('cpu-power'))) * 1.04 });
+    kpis.clock.chart = chart(kpis.clock.spark, 'cpu-main-clock', { bare: true, max: () => (info.cpu_max_mhz ? info.cpu_max_mhz / 1000 : Math.max(1, ...known(line(kpis.clock.chart.key)))) });
+  }
   const names = coreNames(cores);
-  coreRows = cores.map((c, i) => {
-    const tr = el('tr');
-    const bar = el('span', 'mini');
-    const fill = el('i');
-    bar.append(fill);
-    const load = el('span', 'num-inline', '–');
-    const loadCell = el('td');
-    loadCell.append(bar, load);
-    const clock = el('td', 'num', '–');
-    const t = el('td', 'num', '–');
-    tr.append(el('td', null, names[i] + (c.threads.length > 1 ? ' · 2 threads' : '')), loadCell, clock, t);
-    return { tr, fill, load, clock, temp: t, threads: c.threads };
+  const clusters = Object.values(Object.groupBy(cores.map((c, i) => ({ c, i })).filter(x => x.c.kind === 'E'), x => x.c.cluster));
+  coreTiles = cores.map((c, i) => {
+    const btn = el('button', 'tile');
+    btn.type = 'button';
+    const n = el('span', 'n', names[i]), v = el('b', 'v', '–'), th = el('span', 'th');
+    th.setAttribute('aria-hidden', 'true');
+    const fills = c.threads.map(() => {
+      const bar = el('i'), fill = el('i');
+      bar.append(fill);
+      th.append(bar);
+      return fill;
+    });
+    btn.append(n, v, th);
+    btn.addEventListener('click', () => {
+      cpuView.core = cpuView.core === i ? null : i;
+      if (last) render(last);
+    });
+    const cluster = clusters.findIndex(m => m.some(x => x.i === i));
+    const mates = cluster >= 0 && clusters[cluster].length > 1 ? `${names[clusters[cluster][0].i]}–${names[clusters[cluster].at(-1).i]}` : null;
+    const full = { P: 'P-core ', E: 'E-core ', C: 'Core ' }[c.kind] + names[i].slice(1);
+    return { btn, n, v, fills, name: names[i], full, cluster: cluster + 1, mates };
   });
-  $('core-rows').replaceChildren(...coreRows.map(r => r.tr));
+  $('core-filter').hidden = !isHybrid();
+  $('cluster-hint').hidden = !clusters.some(m => m.length > 1);
+  mapKey = null;
+}
+
+// The core map's groups for the current view: the chip's layout in core order, else one sorted group.
+function coreGroups(cores) {
+  const shown = cores.filter(c => cpuView.filter === 'all' || c.kind === cpuView.filter);
+  if (cpuView.sort !== 'order') {
+    const key = { load: c => c.load, clock: c => c.mhz ?? -1, temp: c => c.temp ?? -1000 }[cpuView.sort];
+    const word = { load: 'load', clock: 'clock', temp: 'temperature' }[cpuView.sort];
+    return [{ label: 'Sorted by ' + word, sub: 'highest first', wide: true, cols: Math.min(10, shown.length), narrow: 5,
+      members: shown.slice().sort((a, b) => key(b) - key(a)) }];
+  }
+  const groups = [];
+  const main = shown.filter(c => c.kind !== 'E');
+  if (main.length) {
+    const t = main[0].threads.length;
+    const each = t > 1 && main.every(c => c.threads.length === t) ? ` · ${t} threads each` : '';
+    const turbo = info.cpu_max_mhz ? ` · max turbo ${(info.cpu_max_mhz / 1000).toFixed(1)} GHz` : '';
+    groups.push({ label: main[0].kind === 'P' ? 'P-cores' : 'Cores', sub: `${main[0].name}–${main.at(-1).name}${each}${turbo}`,
+      wide: true, cols: Math.min(8, main.length), narrow: 4, members: main });
+  }
+  for (const m of Object.values(Object.groupBy(shown.filter(c => c.kind === 'E'), c => c.cluster))) {
+    const shared = m[0].temp == null ? '' : ` · ${tempText(m[0].temp)} shared`;
+    groups.push({ label: 'Cluster ' + coreTiles[m[0].i].cluster, sub: (m.length > 1 ? `${m[0].name}–${m.at(-1).name}` : m[0].name) + shared,
+      cols: m.length, narrow: m.length, members: m });
+  }
+  return groups;
+}
+
+// Rebuilds the groups only when they or their order change, keeping a focused tile focused.
+function layoutCoreMap(groups) {
+  const key = groups.map(g => g.label + ':' + g.members.map(c => c.i).join()).join('|');
+  if (key === mapKey) return;
+  mapKey = key;
+  const focused = document.activeElement;
+  mapSubs = [];
+  $('core-map').replaceChildren(...groups.map(g => {
+    const head = el('p'), sub = el('span');
+    head.append(el('b', null, g.label), sub);
+    mapSubs.push(sub);
+    const grid = el('div', 'tiles');
+    grid.style.setProperty('--cols', g.cols);
+    grid.style.setProperty('--cols-narrow', g.narrow);
+    grid.append(...g.members.map(c => coreTiles[c.i].btn));
+    const box = el('div', 'core-group' + (g.wide ? ' wide' : ''));
+    box.append(head, grid);
+    return box;
+  }));
+  if (focused?.classList.contains('tile')) focused.focus();
+}
+
+function setKpi(k, d) {
+  k.sub.textContent = d.sub;
+  k.v.textContent = d.value;
+  k.unit.textContent = d.unit;
+  k.state.hidden = !d.state;
+  if (d.state) {
+    k.state.className = 'state ' + d.state[0];
+    k.state.textContent = d.state[1];
+  }
+  k.fill.className = 'fill' + (d.state ? ' ' + d.state[0] : '');
+  k.fill.style.width = Math.max(0, Math.min(100, d.pct || 0)).toFixed(1) + '%';
+  k.zone.hidden = !d.zone;
+  if (d.zone) {
+    k.zone.style.left = d.zone[0].toFixed(1) + '%';
+    k.zone.style.width = d.zone[1].toFixed(1) + '%';
+  }
+  k.tick.hidden = k.tickLabel.hidden = !d.tick;
+  if (d.tick) {
+    k.tick.style.left = k.tickLabel.style.left = d.tick[0].toFixed(1) + '%';
+    k.tickLabel.textContent = d.tick[1];
+  }
+  k.lo.textContent = d.lo;
+  k.hi.textContent = d.hi;
+  // The tick's label drops to a second line only when it would run into the end labels.
+  k.scale.classList.remove('stacked');
+  if (d.tick) {
+    const t = k.tickLabel.getBoundingClientRect();
+    if (t.width && (t.right + 6 > k.hi.getBoundingClientRect().left || t.left - 6 < k.lo.getBoundingClientRect().right)) k.scale.classList.add('stacked');
+  }
+  k.note.textContent = d.note;
+  k.mm.replaceChildren(...(d.mm.length ? ['2 min', ...d.mm] : []).map(t => el('span', null, t)));
+}
+
+function minAvgMax(key, f) {
+  const a = known(line(key));
+  return a.length ? ['min ' + f(Math.min(...a)), 'avg ' + f(avg(a)), 'max ' + f(Math.max(...a))] : [];
+}
+
+// The status line: what the processor is doing, for how long, and how often it was held back.
+function cpuVerdict(s, lead) {
+  if (info.temp_error) {
+    return [s.cpu < 15 ? 'Mostly idle' : s.cpu > 40 ? 'Working hard' : 'Running normally', 'Temperature and power limits are unknown.', ''];
+  }
+  const lim = s.cpu_limit;
+  const flags = line('cpu-limit');
+  let held = 0;
+  for (let i = flags.length - 1; i >= 0 && flags[i] === lim; i--) held++;
+  const runs = [];
+  flags.forEach((v, i) => {
+    const r = runs.at(-1);
+    if (v && r && r.kind === v && r.end === i - 1) r.end = i;
+    else if (v) runs.push({ kind: v, start: i, end: i });
+  });
+  const total = runs.reduce((a, r) => a + r.end - r.start + 1, 0);
+  const ended = runs.filter(r => r.end < flags.length - 1).at(-1);
+  const past = !runs.length ? 'No limit reached in the last 2 minutes'
+    : `Last 2 min: held back ${runs.length === 1 ? 'once' : runs.length + ' times'}, ${total} s in total`
+      + (ended ? `, last ended ${flags.length - 1 - ended.end} s ago` : '');
+  const uses = lead ? `${programName(lead)} uses ${lead.cpu.toFixed(1)} %.` : '';
+  if (lim === 'heat') {
+    return [`Held at the heat limit for ${held} s`, `At ${tempText(info.tjmax ?? 100)} (TjMax) the processor slows down to protect itself. Check the cooler.`, past];
+  }
+  if (lim === 'power') {
+    // Name the limit it sits at: PL1 (sustained) or PL2 (burst), whichever is nearer.
+    const near = [[s.cpu_pl1, 'sustained', 'PL1'], [s.cpu_pl2, 'burst', 'PL2']].filter(([w]) => w != null)
+      .sort((a, b) => Math.abs(a[0] - (s.cpu_power ?? 0)) - Math.abs(b[0] - (s.cpu_power ?? 0)))[0];
+    return [near ? `Held at the ${near[1]} power limit for ${held} s` : `Held at a power limit for ${held} s`,
+      (near ? `${Math.round(near[0])} W (${near[2]}), set by the BIOS. ` : 'Set by the BIOS or the PC maker’s app. ')
+        + 'Normal under a heavy load' + (uses ? ': ' + uses : '.'), past];
+  }
+  if (s.cpu > 40) return ['Working hard, within its limits', lead ? `${programName(lead)} uses the most: ${lead.cpu.toFixed(1)} %.` : '', past];
+  const cool = s.cpu_temp != null && s.cpu_temp < cpuLimits[0];
+  return [s.cpu >= 15 ? 'Running normally' : cool ? 'Running cool and mostly idle' : 'Mostly idle', 'Nothing is holding it back.', past];
+}
+
+// Programs: every program the sampler sent, filtered by name, sorted on the chosen column.
+function renderPrograms(progs) {
+  const q = cpuView.query.trim().toLowerCase();
+  const { key, dir } = cpuView.prog;
+  const value = { count: p => p.count, cpu: p => p.cpu, mem: p => p.ram }[key];
+  const cmp = key === 'name' ? (a, b) => programName(a).localeCompare(programName(b)) : (a, b) => value(a) - value(b);
+  const list = progs.filter(p => programName(p).toLowerCase().includes(q)).sort((a, b) => (dir === 'asc' ? 1 : -1) * cmp(a, b));
+  const shown = list.slice(0, PROGRAM_ROWS);
+  const busiest = Math.max(0.1, ...progs.map(p => p.cpu));
+  $('prog-rows').replaceChildren(...shown.map(p => {
+    const name = el('td', 'name', programName(p));
+    name.title = programName(p);
+    const bar = el('span', 'mini'), fill = el('i');
+    fill.style.width = (p.cpu / busiest * 100).toFixed(1) + '%';
+    bar.append(fill);
+    const cell = el('div', 'cpu-cell');
+    cell.append(bar, el('span', null, p.cpu.toFixed(1)));
+    const cpu = el('td');
+    cpu.append(cell);
+    const tr = el('tr');
+    tr.append(name, el('td', 'num count', p.count), cpu, el('td', 'num', Math.round(p.ram / 2 ** 20).toLocaleString('en-US')));
+    return tr;
+  }));
+  text('prog-hint', `${shown.length} of ${progs.length} running`);
+  const empty = $('prog-empty');
+  empty.hidden = list.length > 0;
+  if (!list.length) empty.textContent = `No program matches “${cpuView.query.trim()}”.`;
 }
 
 // ---------- pages ----------
@@ -284,30 +514,117 @@ function renderDriveList(disks) {
 }
 
 function renderCpu(s) {
-  text('p-cpu-load', Math.round(s.cpu));
-  setTemp('p-cpu-temp', s.cpu_temp, cpuLimits);
-  text('p-cpu-power', fixed(s.cpu_power));
-  setLimit('p-cpu-limit', s);
-  text('p-cpu-clock', fixed(s.clock_ghz, 2));
-  text('p-cpu-vid', fixed(s.cpu_vid, 3));
-  coreRows.forEach((r, i) => {
-    const load = r.threads.reduce((a, th) => a + (s.threads[th] ?? 0), 0) / r.threads.length;
-    r.fill.style.width = load.toFixed(1) + '%';
-    r.load.textContent = Math.round(load) + ' %';
-    const mhz = s.core_clocks[i];
-    r.clock.textContent = mhz == null ? '–' : Math.round(mhz) + ' MHz';
-    const t = s.core_temps[i];
-    r.temp.textContent = t == null ? '–' : tempText(t);
-  });
-  specs('cpu-specs', [
-    ['Base clock', info.cpu_base_mhz && (info.cpu_base_mhz / 1000).toFixed(1) + ' GHz'],
-    ['Max turbo', info.cpu_max_mhz && (info.cpu_max_mhz / 1000).toFixed(1) + ' GHz'],
-    ['Thermal limit (TjMax)', info.tjmax && tempText(info.tjmax)],
-    ['Long power limit (PL1)', s.cpu_pl1 && Math.round(s.cpu_pl1) + ' W'],
-    ['Short power limit (PL2)', s.cpu_pl2 && Math.round(s.cpu_pl2) + ' W'],
-  ]);
-  const top = s.detail?.top_cpu;
-  if (top) rows('top-cpu', top, p => [procCell(p), p.cpu.toFixed(1) + ' %'], true);
+  const TJ = info.tjmax ?? 100;
+  const hybrid = isHybrid();
+  const cores = info.cores.map((c, i) => ({ ...c, i, name: coreTiles[i].name, load: coreLoad(s, c), mhz: s.core_clocks[i] ?? null, temp: s.core_temps[i] ?? null }));
+  const withTemp = cores.filter(c => c.temp != null);
+  const hottest = withTemp.length ? withTemp.reduce((a, c) => (c.temp > a.temp ? c : a)) : null;
+  const busiest = cores.reduce((a, c) => (c.load > a.load ? c : a));
+  if (s.detail?.programs) lastPrograms = s.detail.programs;
+  const lead = lastPrograms?.length ? lastPrograms.reduce((a, p) => (p.cpu > a.cpu ? p : a)) : null;
+
+  const [verdict, why, past] = cpuVerdict(s, lead);
+  text('cpu-verdict', verdict);
+  text('cpu-why', why);
+  text('cpu-past', past);
+  $('cpu-status').className = 'status ' + (s.cpu_limit || 'normal');
+  $('cpu-status-card').classList.toggle('heat', s.cpu_limit === 'heat');
+
+  // The four readings, each against the processor's own limits.
+  setKpi(kpis.load, { sub: `all ${s.threads.length} threads`, value: Math.round(s.cpu), unit: '%', pct: s.cpu, lo: '0 %', hi: '100 %',
+    note: `Busiest core ${busiest.name} at ${Math.round(busiest.load)} %`, mm: minAvgMax('cpu', v => Math.round(v) + ' %') });
+  const t = s.cpu_temp;
+  const tState = t == null ? null : tempState(t, cpuLimits);
+  const span = v => (v - 30) / (TJ - 30) * 100;
+  setKpi(kpis.temp, { sub: 'package', value: temp(t), unit: tempUnit(), state: tState, pct: t == null ? 0 : span(t),
+    zone: info.tjmax ? [span(cpuLimits[0]), 100 - span(cpuLimits[0])] : null, lo: tempText(30), hi: info.tjmax ? tempText(TJ) + ' limit' : '',
+    note: t == null ? '' : `${tempDelta(Math.max(0, TJ - t))} below the limit` + (hottest ? ` · hottest core ${hottest.name} at ${tempText(hottest.temp)}` : ''),
+    mm: minAvgMax('cpu-temp', tempText) });
+  const pw = s.cpu_power, pl1 = s.cpu_pl1, pl2 = s.cpu_pl2;
+  const top = pl2 ?? pl1 ?? Math.max(10, ...known(line('cpu-power')));
+  setKpi(kpis.power, { sub: 'package', value: fixed(pw), unit: 'W', pct: pw == null ? 0 : pw / top * 100,
+    tick: pl1 && pl2 ? [pl1 / pl2 * 100, 'PL1 ' + Math.round(pl1)] : null, lo: '0 W', hi: pl2 ? `PL2 ${Math.round(pl2)} W` : pl1 ? `PL1 ${Math.round(pl1)} W` : '',
+    note: pw == null || pl1 == null ? '' : pw >= pl1 - 1 ? 'At the sustained power limit' : `${Math.round(pl1 - pw)} W below the sustained limit`,
+    mm: minAvgMax('cpu-power', v => Math.round(v) + ' W') });
+  // Clock: the P-cores' average against their max turbo, from the per-core readings; without
+  // them, Windows' average of every core.
+  const series = known(line('cpu-main-clock')).length ? 'cpu-main-clock' : 'cpu-clock';
+  kpis.clock.chart.key = series;
+  const now = series === 'cpu-main-clock' ? line(series).at(-1) : s.clock_ghz;
+  const maxG = info.cpu_max_mhz && info.cpu_max_mhz / 1000, baseG = info.cpu_base_mhz && info.cpu_base_mhz / 1000;
+  const eMax = info.cpu_e_max_mhz && info.cpu_e_max_mhz / 1000;
+  const eNow = avg(known(cores.filter(c => c.kind === 'E').map(c => c.mhz)));
+  setKpi(kpis.clock, { sub: series === 'cpu-main-clock' && hybrid ? 'P-cores, average' : 'average of all cores', value: now == null ? '–' : now.toFixed(2), unit: 'GHz',
+    pct: now == null || !maxG ? 0 : now / maxG * 100, tick: baseG && maxG ? [baseG / maxG * 100, 'Base ' + baseG.toFixed(1)] : null,
+    lo: '0', hi: maxG ? 'Max turbo ' + maxG.toFixed(1) : '',
+    note: hybrid && eNow != null ? `E-cores ${ghz(eNow)} GHz` + (eMax ? `, of their ${eMax.toFixed(1)} GHz max turbo` : '') : '',
+    mm: minAvgMax(series, v => v.toFixed(2)) });
+
+  // Core map. Clock colours each core against its own type's max turbo.
+  text('core-summary', hottest ? `Hottest ${hottest.name} ${tempText(hottest.temp)} · busiest ${busiest.name} ${Math.round(busiest.load)} %`
+    : `Busiest ${busiest.name} ${Math.round(busiest.load)} %`);
+  const groups = coreGroups(cores);
+  layoutCoreMap(groups);
+  groups.forEach((g, k) => { mapSubs[k].textContent = g.sub; });
+  const norm = {
+    load: c => c.load / 100,
+    clock: c => (c.mhz == null ? 0 : c.mhz / (maxMhzOf(c) ?? info.cpu_max_mhz ?? 6000)),
+    temp: c => (c.temp == null ? 0 : span(c.temp) / 100),
+  }[cpuView.metric];
+  const shown = { load: c => Math.round(c.load) + ' %', clock: c => (c.mhz == null ? '–' : ghz(c.mhz)), temp: c => (c.temp == null ? '–' : temp(c.temp) + '°') }[cpuView.metric];
+  for (const c of cores) {
+    const tile = coreTiles[c.i];
+    const v = Math.max(0, Math.min(1, norm(c)));
+    tile.btn.style.background = `color-mix(in srgb, var(--accent) ${(8 + 57 * v).toFixed(1)}%, var(--surface))`;
+    tile.v.textContent = shown(c);
+    const state = c.temp == null ? null : tempState(c.temp, cpuLimits);
+    tile.n.classList.toggle('hot', !!state);
+    tile.btn.setAttribute('aria-pressed', cpuView.core === c.i);
+    tile.btn.title = `${tile.full} · load ${Math.round(c.load)} % · clock ${c.mhz == null ? '–' : ghz(c.mhz) + ' GHz'} · temperature `
+      + (c.temp == null ? '–' : tempText(c.temp) + (state ? ` (${state[1].toLowerCase()})` : ''));
+    c.threads.forEach((th, k) => { tile.fills[k].style.width = (s.threads[th] ?? 0).toFixed(1) + '%'; });
+  }
+  const legend = { load: ['0 %', '100 %'], clock: ['0', hybrid ? 'max turbo of its type' : maxG ? maxG.toFixed(1) + ' GHz' : 'max turbo'], temp: [tempText(30), tempText(TJ)] }[cpuView.metric];
+  text('legend-lo', legend[0]);
+  text('legend-hi', legend[1]);
+
+  // Detail: the chosen core, else the hottest (or the busiest without temperatures).
+  const picked = cores[cpuView.core] ?? hottest ?? busiest;
+  const tile = coreTiles[picked.i];
+  const max = maxMhzOf(picked);
+  text('core-who', (cpuView.core != null ? '' : hottest ? 'Hottest core · ' : 'Busiest core · ') + tile.full);
+  text('core-kind', { P: `Performance core · ${picked.threads.length} threads`, E: `Efficient core · cluster ${tile.cluster}`,
+    C: picked.threads.length > 1 ? `${picked.threads.length} threads` : '1 thread' }[picked.kind]);
+  const facts = [
+    ['Load', Math.round(picked.load) + ' %'],
+    ['Peak, 2 min', Math.round(Math.max(...known(line('core-load:' + picked.i)))) + ' %'],
+    ['Clock', picked.mhz == null ? '–' : ghz(picked.mhz) + ' GHz'],
+    [max ? `Of its ${(max / 1000).toFixed(1)} GHz max turbo` : 'Of its max turbo', picked.mhz == null || !max ? '–' : Math.round(picked.mhz / max * 100) + ' %'],
+    [tile.mates ? 'Temperature, shared by ' + tile.mates : 'Temperature', picked.temp == null ? '–' : tempText(picked.temp)],
+    [picked.threads.length > 1 ? 'Threads ' + picked.threads.map((_, k) => k + 1).join(' · ') : 'Thread', picked.threads.map(th => Math.round(s.threads[th] ?? 0) + ' %').join(' · ')],
+  ];
+  $('core-facts').replaceChildren(...facts.map(([k, v]) => {
+    const d = el('div');
+    d.append(el('dt', null, k), el('dd', null, v));
+    return d;
+  }));
+
+  if (lastPrograms) renderPrograms(lastPrograms);
+
+  const specRows = [
+    ['Base clock', baseG && baseG.toFixed(1) + ' GHz' + (hybrid ? ' P-cores' : '')],
+    ['Max turbo', maxG && maxG.toFixed(1) + ' GHz' + (hybrid ? ' P-cores' + (eMax ? ` · ${eMax.toFixed(1)} GHz E-cores` : '') : '')],
+    ['Temperature limit (TjMax)', info.tjmax && tempText(info.tjmax)],
+    ['Sustained power limit (PL1)', pl1 && Math.round(pl1) + ' W'],
+    ['Burst power limit (PL2)', pl2 && Math.round(pl2) + ' W'],
+    ['Voltage (VID)', s.cpu_vid != null && s.cpu_vid.toFixed(3) + ' V'],
+  ].filter(([, v]) => v);
+  $('cpu-specs').replaceChildren(...specRows.map(([k, v]) => {
+    const d = el('div');
+    d.append(el('dt', null, k), el('dd', null, v));
+    return d;
+  }));
+  $('cpu-specs').parentElement.hidden = !specRows.length;
 }
 
 function renderGpu(s) {
@@ -488,7 +805,7 @@ function render(s) {
 }
 
 function onSample(s) {
-  record(s, info);
+  recordAll(s);
   last = s;
   if (!document.hidden) render(s); // minimised: keep history, skip drawing
 }
@@ -509,6 +826,29 @@ function go(name) {
 }
 
 window.addEventListener('hashchange', () => go(location.hash.slice(1)));
+
+// ---------- Processor page controls ----------
+
+const rerender = () => { if (last) render(last); };
+for (const [name, field] of [['core-metric', 'metric'], ['core-filter', 'filter']]) {
+  document.querySelectorAll(`input[name="${name}"]`).forEach(r => r.addEventListener('change', () => { cpuView[field] = r.value; rerender(); }));
+}
+$('core-sort').addEventListener('change', e => { cpuView.sort = e.target.value; rerender(); });
+$('prog-filter').addEventListener('input', e => {
+  cpuView.query = e.target.value;
+  if (lastPrograms) renderPrograms(lastPrograms);
+});
+// A header click sorts on its column; a second click on the same column reverses the order.
+document.querySelectorAll('.prog-table th button').forEach(b => b.addEventListener('click', () => {
+  const same = cpuView.prog.key === b.dataset.key;
+  cpuView.prog = { key: b.dataset.key, dir: same ? (cpuView.prog.dir === 'asc' ? 'desc' : 'asc') : b.dataset.first };
+  document.querySelectorAll('.prog-table th').forEach(th => {
+    const button = th.querySelector('button'), on = button.dataset.key === cpuView.prog.key;
+    th.setAttribute('aria-sort', on ? (cpuView.prog.dir === 'asc' ? 'ascending' : 'descending') : 'none');
+    button.lastChild.textContent = on ? (cpuView.prog.dir === 'asc' ? '↑' : '↓') : '';
+  });
+  if (lastPrograms) renderPrograms(lastPrograms);
+}));
 
 // ---------- settings ----------
 
@@ -620,7 +960,7 @@ function demoSource() {
   ];
   const threads = 2 * P + E;
   const info = {
-    version: 'demo', elevated: false, cpu_name: 'Demo processor', cores, tjmax: 100, cpu_base_mhz: 3000, cpu_max_mhz: 5000,
+    version: 'demo', elevated: false, cpu_name: 'Demo processor', cores, tjmax: 100, cpu_base_mhz: 3000, cpu_max_mhz: 5000, cpu_e_max_mhz: 3800,
     temp_error: null, gpu_name: 'Demo graphics', vram_total: 12 * GIB, gpu_error: null, ram_total: 16 * GIB,
     gpu_rated: { driver: '000.00', max_clock_mhz: 2800, max_mem_clock_mhz: 10000, default_power_limit_w: 250, pcie_max: 'Gen 4 ×16' },
   };
@@ -631,8 +971,11 @@ function demoSource() {
     t: 0, threads: Array(threads).fill(8), temps: Array(P + E).fill(45), pkg: 45, power: 24, clock: 1.2, ram: 8.8 * GIB, rx: 0, tx: 0,
     gpu: { load: 5, temp: 36, power: 30, clock: 210, fan: 0, vram: 1.8 * GIB }, read: 0, write: 0,
   };
-  const procs = [['browser.exe', 24], ['editor.exe', 12], ['chat.exe', 5], ['explorer.exe', 1], ['game.exe', 1]]
-    .map(([name, count], i) => ({ name, count, cpu: 4 / (i + 1), ram: (1.6 - i * 0.25) * GIB }));
+  const procs = [['browser.exe', 24, 0.9, 2.4], ['editor.exe', 12, 2, 1.8], ['chat.exe', 5, 0.3, 0.7], ['explorer.exe', 1, 0.1, 0.26],
+    ['game.exe', 1, 0.2, 0.64], ['svchost.exe', 96, 0.1, 1.5], ['music.exe', 3, 0.2, 0.2], ['mail.exe', 1, 0.05, 0.3],
+    ['antivirus.exe', 2, 0.4, 0.35], ['dwm.exe', 1, 0.4, 0.15], ['notes.exe', 1, 0.02, 0.09], ['backup.exe', 1, 0.01, 0.12],
+    ['cloudsync.exe', 2, 0.1, 0.18], ['updater.exe', 1, 0.01, 0.03], ['Corelume.exe', 1, 0.05, 0.04]]
+    .map(([name, count, cpu, ram]) => ({ name, count, base: cpu, cpu, ram: ram * GIB }));
   const memory = { installed: 16 * GIB, programs: 4.2 * GIB, compressed: 1.1 * GIB, nonpaged: 0.6 * GIB, paged: 0.5 * GIB,
     code: 0.05 * GIB, system_cache: 0.2 * GIB, modified: 0.2 * GIB, other: 1.9 * GIB, standby: 3.8 * GIB, free: 3.3 * GIB, reserved: 0.15 * GIB };
   function next() {
@@ -661,9 +1004,11 @@ function demoSource() {
     d.rx += down;
     d.tx += up;
     const read = diskBurst ? rand(300e6, 900e6) : rand(0, 2e6), write = diskBurst ? rand(50e6, 200e6) : rand(0, 1e6);
+    for (const p of procs) p.cpu = p.base * (cpuBurst && p.name === 'editor.exe' ? 30 : 1) * rand(0.6, 1.4);
     return {
       cpu, threads: d.threads, clock_ghz: d.clock, cpu_temp: d.pkg, core_temps: d.temps, ram_used: d.ram,
-      core_clocks: d.threads.filter((_, i) => i < 2 * P ? i % 2 === 0 : true).map(v => (v > 20 ? 4800 : 3000) + rand(-80, 80)),
+      core_clocks: d.threads.filter((_, i) => i < 2 * P ? i % 2 === 0 : true)
+        .map((v, i) => (i < P ? (v > 20 ? 4800 : 3000) : (v > 20 ? 3500 : 2200)) + rand(-80, 80)),
       cpu_vid: 1.2 + cpu / 600, cpu_power: d.power, cpu_pl1: 125, cpu_pl2: 180, cpu_limit: d.power > 120 ? 'power' : null,
       ram_commit: d.ram * 1.5, ram_commit_limit: 24 * GIB, ram_cached: 3.8 * GIB,
       net_down: down, net_up: up, net_rx: d.rx, net_tx: d.tx,
@@ -675,7 +1020,7 @@ function demoSource() {
       gpu: { load: g.load, temp: g.temp, vram_used: g.vram, power_w: g.power, power_limit_w: 250, clock_mhz: g.clock, mem_clock_mhz: g.load > 15 ? 10000 : 405,
         fan: g.fan, encoder: 0, decoder: 0, pcie: g.load > 15 ? 'Gen 4 ×16' : 'Gen 1 ×16', held_by: g.load > 90 ? ['power limit'] : [] },
       detail: {
-        top_cpu: procs, top_ram: procs, memory,
+        programs: procs.map(p => ({ ...p })), top_ram: procs.toSorted((a, b) => b.ram - a.ram), memory,
         modules: [1, 2].map(n => ({ slot: 'DIMM ' + n, size_mb: 8192, kind: 'DDR5', speed: 5600, configured: 5600, maker: 'Example', part: 'EX-DDR5-8G' })),
         adapters: [{ name: 'Ethernet', description: 'Demo network adapter', mac: '00-00-00-00-00-00', link_bps: 1e9, ips: ['192.0.2.20'] }],
       },
@@ -698,7 +1043,7 @@ async function boot() {
     setupAutostart();
     setupUpdates();
     const history = await invoke('get_history');
-    history.forEach(s => record(s, info));
+    history.forEach(recordAll);
     if (history.length) { last = history.at(-1); render(last); }
     await tauri.event.listen('sample', e => onSample(e.payload));
     const wanted = await invoke('take_page');
@@ -708,7 +1053,7 @@ async function boot() {
     const demo = demoSource();
     setup(demo.info);
     applySettings(settings);
-    for (let i = 0; i < HISTORY; i++) { last = demo.next(); record(last, demo.info); }
+    for (let i = 0; i < HISTORY; i++) { last = demo.next(); recordAll(last); }
     render(last);
     setInterval(() => onSample(demo.next()), 1000);
   }
