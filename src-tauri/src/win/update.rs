@@ -1,7 +1,8 @@
 //! Asking GitHub for a newer release, and running its installer when the user asks.
 //! Nothing here runs on its own: only the "Check for updates" button in Settings calls it.
 //! Adapted from ShojiScreens, for a Corelume that runs elevated: the installer it starts runs
-//! with administrator rights, so the file is checked while no other program can change it.
+//! with administrator rights, so the file is checked while no other program can change it, and
+//! it runs only if the release key built into Corelume signed it.
 
 use serde_json::Value;
 use std::io::{Read, Write};
@@ -12,7 +13,10 @@ use windows_sys::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders, WinHttpReadData,
     WinHttpReceiveResponse, WinHttpSendRequest,
 };
-use windows_sys::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
+use windows_sys::Win32::Security::Cryptography::{
+    BCRYPT_ECCPUBLIC_BLOB, BCRYPT_ECDSA_P256_ALG_HANDLE, BCRYPT_SHA256_ALG_HANDLE, BCryptDestroyKey, BCryptHash,
+    BCryptImportKeyPair, BCryptVerifySignature,
+};
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
@@ -28,14 +32,34 @@ struct Release {
 #[derive(Clone, Debug, PartialEq)]
 struct Installer {
     url: String,
-    /// Lowercase hex SHA-256 that GitHub computed for the uploaded file.
-    sha256: Option<String>,
+    /// The address of its signature, the same file name plus `.sig`, when the release has one.
+    signature: Option<String>,
 }
+
+/// The public release key: the X and Y of a point on the P-256 curve, in hexadecimal.
+/// `scripts/sign-release.ps1` signs installers with its private half, which stays with the owner.
+const RELEASE_KEY: &str = include_str!("../../release-key.pub");
 
 /// Debug builds only: CORELUME_UPDATE_URL points the check at a local server, where plain
 /// http is allowed. Never in a release: any program can set it, and Corelume runs elevated.
 fn test_url() -> Option<String> {
     if cfg!(debug_assertions) { std::env::var("CORELUME_UPDATE_URL").ok() } else { None }
+}
+
+/// The key installers must be signed with. Debug builds only: CORELUME_UPDATE_KEY replaces it,
+/// to test updates with a throwaway key.
+fn release_key() -> Result<Vec<u8>, String> {
+    let test = if cfg!(debug_assertions) { std::env::var("CORELUME_UPDATE_KEY").ok() } else { None };
+    from_hex(test.as_deref().unwrap_or(RELEASE_KEY).trim())
+        .filter(|key| key.len() == 64)
+        .ok_or_else(|| "the release key built into Corelume is not valid".into())
+}
+
+fn from_hex(text: &str) -> Option<Vec<u8>> {
+    if !text.is_ascii() || !text.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok()).collect()
 }
 
 /// Addresses from GitHub's answer are downloaded only over https.
@@ -52,17 +76,20 @@ pub fn latest() -> Result<Option<String>, String> {
     Ok(newer_release()?.map(|r| r.version))
 }
 
-/// Downloads the latest installer, checks it against GitHub's digest and starts it.
+/// Downloads the latest installer and its signature, and starts the installer if the release
+/// key signed it.
 pub fn install_latest() -> Result<(), String> {
     let release = newer_release()?.ok_or("Corelume is already up to date")?;
     let installer = release.installer.ok_or("this version has no installer yet")?;
-    let expected = installer.sha256.ok_or("the installer has no checksum on GitHub")?;
+    let signature = installer.signature.ok_or("this version's installer is not signed: download it from GitHub by hand")?;
     allowed(&installer.url)?;
-    let (status, bytes) = get(&installer.url)?;
-    if status != 200 {
-        return Err(format!("the download answered with status {status}"));
-    }
-    run_checked(&bytes, &expected)
+    allowed(&signature)?;
+    let fetch = |url: &str| match get(url)? {
+        (200, bytes) => Ok(bytes),
+        (status, _) => Err(format!("the download answered with status {status}")),
+    };
+    let bytes = fetch(&installer.url)?;
+    run_checked(&bytes, &fetch(&signature)?)
 }
 
 fn newer_release() -> Result<Option<Release>, String> {
@@ -79,11 +106,12 @@ fn newer_release() -> Result<Option<Release>, String> {
     }
 }
 
-/// Saves the installer, checks the saved file while it is locked against writes, deletes and
-/// renames, and starts it from that locked file. Elevated, it goes next to corelume.exe
-/// (Program Files, which only administrators can write to), never to TEMP, which any program
-/// can redirect.
-fn run_checked(bytes: &[u8], expected: &str) -> Result<(), String> {
+/// Saves the installer, checks the saved file's signature while the file is locked against
+/// writes, deletes and renames, and starts it from that locked file. Elevated, it goes next to
+/// corelume.exe (Program Files, which only administrators can write to), never to TEMP, which any
+/// program can redirect.
+fn run_checked(bytes: &[u8], signature: &[u8]) -> Result<(), String> {
+    let key = release_key()?;
     let dir = if super::tasks::is_elevated() {
         std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)).ok_or("no folder for the installer")?
     } else {
@@ -99,10 +127,12 @@ fn run_checked(bytes: &[u8], expected: &str) -> Result<(), String> {
     let mut lock = std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(&path).map_err(fail)?;
     let mut saved = Vec::with_capacity(bytes.len());
     lock.read_to_end(&mut saved).map_err(fail)?;
-    if sha256(&saved)? != expected {
+    let checked = signed_by(&key, &saved, signature)
+        .and_then(|valid| if valid { Ok(()) } else { Err("the downloaded installer is not signed with the Corelume release key".into()) });
+    if let Err(e) = checked {
         drop(lock);
         let _ = std::fs::remove_file(&path);
-        return Err("the downloaded installer does not match its checksum on GitHub".into());
+        return Err(e);
     }
     let started = open(&path);
     drop(lock);
@@ -122,15 +152,15 @@ fn open(path: &Path) -> Result<(), String> {
 fn parse(json: &Value) -> Result<Release, String> {
     let text = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).map(str::to_string);
     let tag = text(json, "tag_name").ok_or("the release has no tag")?;
-    let installer = json.get("assets").and_then(Value::as_array).into_iter().flatten().find_map(|a| {
-        let name = text(a, "name")?;
-        // The setup cargo tauri build makes: Corelume_1.2.3_x64-setup.exe.
-        (name.starts_with("Corelume_") && name.ends_with("_x64-setup.exe")).then(|| Installer {
-            url: text(a, "browser_download_url").unwrap_or_default(),
-            sha256: text(a, "digest").and_then(|d| d.strip_prefix("sha256:").map(str::to_lowercase)),
-        })
-    });
-    Ok(Release { version: tag.trim_start_matches('v').to_string(), installer: installer.filter(|i| !i.url.is_empty()) })
+    let assets: Vec<(String, String)> = json.get("assets").and_then(Value::as_array).into_iter().flatten()
+        .filter_map(|a| Some((text(a, "name")?, text(a, "browser_download_url")?)))
+        .filter(|(_, url)| !url.is_empty())
+        .collect();
+    let url_of = |name: &str| assets.iter().find(|(n, _)| n == name).map(|(_, url)| url.clone());
+    // The setup cargo tauri build makes, Corelume_1.2.3_x64-setup.exe, and its signature, the same name plus .sig.
+    let installer = assets.iter().find(|(name, _)| name.starts_with("Corelume_") && name.ends_with("_x64-setup.exe"))
+        .map(|(name, url)| Installer { url: url.clone(), signature: url_of(&format!("{name}.sig")) });
+    Ok(Release { version: tag.trim_start_matches('v').to_string(), installer })
 }
 
 /// Whether `a` is a later version than `b`, comparing major, minor and patch as numbers.
@@ -220,7 +250,31 @@ impl Drop for Handle {
     }
 }
 
-fn sha256(bytes: &[u8]) -> Result<String, String> {
+/// Whether `signature` is the ECDSA P-256 signature of the SHA-256 of `data` by `public_key`
+/// (X then Y, 64 bytes). The signature is R then S, 64 bytes, as .NET and Windows write it.
+fn signed_by(public_key: &[u8], data: &[u8], signature: &[u8]) -> Result<bool, String> {
+    if public_key.len() != 64 || signature.len() != 64 {
+        return Ok(false);
+    }
+    // A BCRYPT_ECCKEY_BLOB: the P-256 public key magic and the size of a coordinate, then X and Y.
+    let mut blob = Vec::with_capacity(72);
+    blob.extend_from_slice(&0x3153_4345u32.to_le_bytes());
+    blob.extend_from_slice(&32u32.to_le_bytes());
+    blob.extend_from_slice(public_key);
+    let digest = sha256(data)?;
+    unsafe {
+        let mut key = std::ptr::null_mut();
+        let null = std::ptr::null_mut();
+        if BCryptImportKeyPair(BCRYPT_ECDSA_P256_ALG_HANDLE, null, BCRYPT_ECCPUBLIC_BLOB, &mut key, blob.as_ptr(), 72, 0) < 0 {
+            return Err("the release key built into Corelume is not valid".into());
+        }
+        let valid = BCryptVerifySignature(key, std::ptr::null(), digest.as_ptr(), 32, signature.as_ptr(), 64, 0) == 0;
+        BCryptDestroyKey(key);
+        Ok(valid)
+    }
+}
+
+fn sha256(bytes: &[u8]) -> Result<[u8; 32], String> {
     let mut digest = [0u8; 32];
     let status = unsafe {
         BCryptHash(BCRYPT_SHA256_ALG_HANDLE, std::ptr::null(), 0, bytes.as_ptr(), bytes.len() as u32, digest.as_mut_ptr(), 32)
@@ -228,13 +282,14 @@ fn sha256(bytes: &[u8]) -> Result<String, String> {
     if status < 0 {
         return Err("cannot compute the installer's checksum".into());
     }
-    Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
+    Ok(digest)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    use windows_sys::Win32::Security::Cryptography::BCRYPT_KEY_HANDLE;
 
     #[test]
     fn versions_compare_as_numbers() {
@@ -245,14 +300,68 @@ mod tests {
     }
 
     #[test]
-    fn a_release_gives_its_installer_and_checksum() {
-        let release = json!({ "tag_name": "v1.2.0", "assets": [
-            { "name": "PawnIO-2.2.0-source.zip", "browser_download_url": "https://example.com/src.zip", "digest": "sha256:00" },
-            { "name": "Corelume_1.2.0_x64-setup.exe", "browser_download_url": "https://example.com/setup.exe", "digest": "sha256:ABCDEF" }
+    fn a_release_gives_its_installer_and_signature() {
+        let mut release = json!({ "tag_name": "v1.2.0", "assets": [
+            { "name": "PawnIO-2.2.0-source.zip", "browser_download_url": "https://example.com/src.zip" },
+            { "name": "Corelume_1.2.0_x64-setup.exe", "browser_download_url": "https://example.com/setup.exe" },
+            { "name": "Corelume_1.2.0_x64-setup.exe.sig", "browser_download_url": "https://example.com/setup.exe.sig" }
         ] });
         let r = parse(&release).unwrap();
         assert_eq!(r.version, "1.2.0");
-        assert_eq!(r.installer, Some(Installer { url: "https://example.com/setup.exe".into(), sha256: Some("abcdef".into()) }));
+        let signature = Some("https://example.com/setup.exe.sig".to_string());
+        assert_eq!(r.installer, Some(Installer { url: "https://example.com/setup.exe".into(), signature }));
+
+        release["assets"].as_array_mut().unwrap().pop();
+        assert_eq!(parse(&release).unwrap().installer.unwrap().signature, None, "no signature, no installing from Corelume");
+    }
+
+    /// A key pair made by Windows, as the release key's private half would be.
+    fn key_pair() -> (BCRYPT_KEY_HANDLE, Vec<u8>) {
+        use windows_sys::Win32::Security::Cryptography::{BCryptExportKey, BCryptFinalizeKeyPair, BCryptGenerateKeyPair};
+        unsafe {
+            let mut key = std::ptr::null_mut();
+            assert_eq!(BCryptGenerateKeyPair(BCRYPT_ECDSA_P256_ALG_HANDLE, &mut key, 256, 0), 0);
+            assert_eq!(BCryptFinalizeKeyPair(key, 0), 0);
+            let (mut blob, mut len) = ([0u8; 72], 0u32);
+            assert_eq!(BCryptExportKey(key, std::ptr::null_mut(), BCRYPT_ECCPUBLIC_BLOB, blob.as_mut_ptr(), 72, &mut len, 0), 0);
+            assert_eq!(len, 72);
+            (key, blob[8..].to_vec())
+        }
+    }
+
+    fn sign(key: BCRYPT_KEY_HANDLE, data: &[u8]) -> Vec<u8> {
+        use windows_sys::Win32::Security::Cryptography::BCryptSignHash;
+        let (mut signature, mut len, digest) = ([0u8; 64], 0u32, sha256(data).unwrap());
+        let status = unsafe { BCryptSignHash(key, std::ptr::null(), digest.as_ptr(), 32, signature.as_mut_ptr(), 64, &mut len, 0) };
+        assert_eq!(status, 0);
+        signature[..len as usize].to_vec()
+    }
+
+    #[test]
+    fn installers_must_be_signed_with_the_release_key() {
+        let (key, public) = key_pair();
+        let (other, other_public) = key_pair();
+        let installer = b"Corelume_9.9.9_x64-setup.exe";
+        let signature = sign(key, installer);
+        assert_eq!(signed_by(&public, installer, &signature), Ok(true));
+        assert_eq!(signed_by(&public, b"something else", &signature), Ok(false));
+        assert_eq!(signed_by(&other_public, installer, &signature), Ok(false));
+        assert_eq!(signed_by(&public, installer, &sign(other, installer)), Ok(false));
+        assert_eq!(signed_by(&public, installer, &signature[..63]), Ok(false));
+        unsafe {
+            BCryptDestroyKey(key);
+            BCryptDestroyKey(other);
+        }
+    }
+
+    #[test]
+    fn the_built_in_release_key_is_a_curve_point() {
+        let key = from_hex(RELEASE_KEY.trim()).unwrap();
+        assert_eq!(key.len(), 64);
+        // Windows refuses a point that is not on the curve.
+        assert!(signed_by(&key, b"", &[1; 64]).is_ok());
+        assert_eq!(from_hex("0g"), None);
+        assert_eq!(from_hex("abc"), None);
     }
 
     #[test]
@@ -280,19 +389,23 @@ mod tests {
 
     #[test]
     fn sha256_of_a_known_input() {
-        assert_eq!(sha256(b"abc").unwrap(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        let expected = from_hex("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad").unwrap();
+        assert_eq!(sha256(b"abc").unwrap().to_vec(), expected);
     }
 
     #[test]
     #[ignore = "downloads the latest release from GitHub: cargo test -- --ignored"]
-    fn the_latest_release_on_github_matches_its_checksum() {
+    fn the_latest_release_on_github_is_signed_with_the_release_key() {
         let (status, body) = get(LATEST).unwrap();
         assert_eq!(status, 200);
         let release = parse(&serde_json::from_slice(&body).unwrap()).unwrap();
         let installer = release.installer.expect("an installer");
         let (status, bytes) = get(&installer.url).unwrap();
         assert_eq!(status, 200);
-        assert_eq!(Some(sha256(&bytes).unwrap()), installer.sha256);
-        println!("v{}: {} bytes, sha256 {}", release.version, bytes.len(), installer.sha256.unwrap());
+        let (status, signature) = get(&installer.signature.expect("a signature")).unwrap();
+        assert_eq!(status, 200);
+        // The built-in key, never the debug override.
+        assert_eq!(signed_by(&from_hex(RELEASE_KEY.trim()).unwrap(), &bytes, &signature), Ok(true));
+        println!("v{}: {} bytes, signed with the release key", release.version, bytes.len());
     }
 }
