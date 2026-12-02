@@ -25,6 +25,8 @@ const PKG_POWER_LIMIT: u64 = 0x610;
 const PKG_ENERGY_STATUS: u64 = 0x611;
 const PLATFORM_INFO: u64 = 0xCE;
 const TURBO_RATIO_LIMIT: u64 = 0x1AD;
+/// E-core turbo ratios on hybrid CPUs, same layout as 0x1AD (Linux turbostat reads it there).
+const SECONDARY_TURBO_RATIO_LIMIT: u64 = 0x650;
 const IA32_MPERF: u64 = 0xE7;
 const IA32_APERF: u64 = 0xE8;
 const IA32_PERF_STATUS: u64 = 0x198;
@@ -52,6 +54,8 @@ pub struct Rated {
     pub tjmax: u32,
     pub base_mhz: Option<u32>,
     pub max_mhz: Option<u32>,
+    /// E-cores' best turbo, on hybrid CPUs only.
+    pub e_max_mhz: Option<u32>,
 }
 
 type Handle = *mut c_void;
@@ -150,6 +154,13 @@ fn limit_reason(status: u64) -> Option<&'static str> {
     }
 }
 
+/// E-core best turbo from MSR 0x650 bits 7:0, kept only when it is a plausible E-core value:
+/// above zero and not above the P-cores' best turbo.
+fn e_core_max(raw: u64, p_max: Option<u32>) -> Option<u32> {
+    let mhz = (raw & 0xFF) as u32 * 100;
+    (mhz > 0 && p_max.is_none_or(|p| mhz <= p)).then_some(mhz)
+}
+
 /// Busy clock from APERF/MPERF deltas: MPERF ticks at the base clock, APERF at the real
 /// one, both only while the core runs. None when the core slept the whole interval.
 fn busy_mhz(prev: (u64, u64), now: (u64, u64), base_mhz: f32) -> Option<f32> {
@@ -163,6 +174,8 @@ pub fn start(cores: &[Core]) -> Result<(Arc<Mutex<Readings>>, Rated), String> {
     let io = PawnIo::open()?;
     // Read each core on its first logical processor.
     let targets: Vec<(u16, usize)> = cores.iter().map(|c| (c.group, 1 << c.mask.trailing_zeros())).collect();
+    // Only hybrid CPUs have the E-core turbo register; others are never asked for it.
+    let hybrid = cores.iter().any(|c| c.kind == "E");
     let latest = Arc::new(Mutex::new(Readings::default()));
     let shared = latest.clone();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -183,7 +196,8 @@ pub fn start(cores: &[Core]) -> Result<(Arc<Mutex<Readings>>, Rated), String> {
             // Ratios are in 100 MHz steps: base in 0xCE bits 15:8, best 1-core turbo in 0x1AD bits 7:0.
             let base_mhz = io.read_msr(PLATFORM_INFO).map(|v| (v >> 8 & 0xFF) as u32 * 100).filter(|&m| m > 0);
             let max_mhz = io.read_msr(TURBO_RATIO_LIMIT).map(|v| (v & 0xFF) as u32 * 100).filter(|&m| m > 0);
-            let _ = tx.send(Rated { tjmax: tj0 as u32, base_mhz, max_mhz });
+            let e_max_mhz = if hybrid { io.read_msr(SECONDARY_TURBO_RATIO_LIMIT).and_then(|v| e_core_max(v, max_mhz)) } else { None };
+            let _ = tx.send(Rated { tjmax: tj0 as u32, base_mhz, max_mhz, e_max_mhz });
             let mut perf_prev: Vec<Option<(u64, u64)>> = vec![None; targets.len()];
             // Package MSRs read the same on every core. Units: watts = 1/2^bits 3:0, joules = 1/2^bits 12:8.
             let units = io.read_msr(RAPL_POWER_UNIT);
@@ -241,7 +255,7 @@ pub fn start(cores: &[Core]) -> Result<(Arc<Mutex<Readings>>, Rated), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{busy_mhz, decode, limit_reason, limit_watts, watts};
+    use super::{busy_mhz, decode, e_core_max, limit_reason, limit_watts, watts};
 
     #[test]
     fn busy_clock_from_aperf_mperf() {
@@ -264,6 +278,15 @@ mod tests {
         assert_eq!(limit_reason(1 | 1 << 10), Some("heat"));
         assert_eq!(limit_reason(1 << 10 | 1 << 11), Some("power"));
         assert_eq!(limit_reason(1 << 11), None);
+    }
+
+    #[test]
+    fn e_core_max_is_kept_only_when_plausible() {
+        // i7-14700K: E-cores 43 x 100 MHz, P-cores 5600 MHz.
+        assert_eq!(e_core_max(0x2B2B_2B2B_2B2B_2B2B, Some(5600)), Some(4300));
+        assert_eq!(e_core_max(0, Some(5600)), None);
+        assert_eq!(e_core_max(0x3C, Some(5600)), None); // 6.0 GHz, above the P-cores: not an E-core value
+        assert_eq!(e_core_max(0x2B, None), Some(4300));
     }
 
     #[test]
