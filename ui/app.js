@@ -10,26 +10,6 @@ let last = null;
 let cpuLimits = [85, 93, 98];
 let page = 'overview';
 
-// ---------- charts declared in the HTML: data-series, data-fmt, data-max ----------
-
-const FMT = {
-  pct,
-  rate: v => rate(v).join(' '),
-};
-
-function bindCharts(root) {
-  for (const canvas of root.querySelectorAll('canvas[data-series]')) {
-    if (canvas.bound) continue;
-    canvas.bound = true;
-    const m = canvas.dataset.max;
-    const key = canvas.dataset.series;
-    // Auto scales start at a readable size, so an idle line never gets ticks like "1 B/s, 1 B/s".
-    const floor = { rate: 1000 }[canvas.dataset.fmt] ?? 1;
-    const max = m == null ? 100 : m === 'auto' ? () => niceMax(Math.max(floor, ...line(key))) : Number(m);
-    chart(canvas, key, { max, fmt: FMT[canvas.dataset.fmt] ?? pct });
-  }
-}
-
 // ---------- small DOM helpers ----------
 
 function text(id, value) { $(id).textContent = value; }
@@ -43,35 +23,7 @@ function specs(id, rows) {
   $(id).replaceChildren(...rows.filter(([, v]) => v != null && v !== '').flatMap(([k, v]) => [el('dt', null, k), el('dd', null, v)]));
 }
 
-function setTemp(id, value, limits) {
-  $(id).textContent = temp(value);
-  const badge = $(id + '-state');
-  const state = value == null ? null : tempState(value, limits);
-  badge.hidden = !state;
-  if (state) { badge.className = 'state ' + state[0]; badge.textContent = state[1]; }
-}
-
-// The CPU's own flags: a power limit is normal operation; heat means it reached TjMax.
-function setLimit(id, s) {
-  const badge = $(id);
-  badge.hidden = !s.cpu_limit;
-  if (s.cpu_limit === 'heat') {
-    badge.className = 'state critical';
-    badge.textContent = 'Heat limit';
-    badge.title = 'The processor reached its maximum temperature and is slowing down to cool off';
-  } else if (s.cpu_limit) {
-    // Name the limit it sits at: PL1 (long) or PL2 (short), whichever is nearer.
-    const near = [s.cpu_pl1, s.cpu_pl2].filter(v => v != null)
-      .sort((a, b) => Math.abs(a - s.cpu_power) - Math.abs(b - s.cpu_power))[0];
-    badge.className = 'state limit';
-    badge.textContent = near ? `Limit ${Math.round(near)} W` : 'Power limit';
-    badge.title = 'The processor is held at the power limit set by the BIOS or the PC maker\'s app';
-  }
-}
-
 // ---------- layout built once from the machine's Info ----------
-
-let tiles = [];
 
 function coreNames(cores) {
   const n = { P: 0, E: 0, C: 0 };
@@ -81,68 +33,24 @@ function coreNames(cores) {
 function setup(i) {
   info = i;
   if (i.tjmax) cpuLimits = [i.tjmax - 15, i.tjmax - 7, i.tjmax - 2];
-  const ram = Math.round(i.ram_total / GIB) + ' GB';
   const count = kind => i.cores.filter(c => c.kind === kind).length;
   const threads = i.cores.reduce((a, c) => a + c.threads.length, 0);
   const topo = count('P') ? `${count('P')} P-cores + ${count('E')} E-cores` : `${i.cores.length} cores`;
-  text('cpu-sub', topo);
   setAll('.cpu-name', i.cpu_name);
   setAll('.cpu-topo', `${topo} · ${threads} threads`);
-  text('gpu-sub', (i.gpu_name || '').replace(/^NVIDIA (GeForce )?/, ''));
   setAll('.gpu-name', i.gpu_name || 'Graphics');
-  text('mem-sub', ram);
-  text('vram-total', i.vram_total ? Math.round(i.vram_total / GIB) : '–');
-  $('vram-meter').setAttribute('aria-valuemax', i.vram_total ? (i.vram_total / GIB).toFixed(1) : 0);
   notes('cpu-note', i.temp_error);
   notes('gpu-note', i.gpu_error);
-  document.querySelectorAll('.gpu-card').forEach(c => c.classList.toggle('unavailable', !!i.gpu_error));
   $('page-gpu').classList.toggle('no-gpu', !!i.gpu_error);
   text('gpu-head-sub', [i.vram_total && `${gib(i.vram_total, 0)} GB video memory`, i.gpu_rated?.driver && `driver ${i.gpu_rated.driver}`].filter(Boolean).join(' · '));
-  buildCores(i.cores);
   buildCpuPage(i.cores);
   buildGpuPage();
   buildMemPage();
   buildDiskPage();
   buildNetPage();
+  buildOverview();
   specs('about', [['Version', i.version], ['Running as administrator', i.elevated ? 'Yes' : 'No'],
     ['CPU temperatures and power', i.temp_error || 'Available'], ['Graphics', i.gpu_error || 'NVIDIA, through the driver (NVML)']]);
-}
-
-// One tile per core; E-cores get one tile per L2 cluster because the cluster shares a
-// single temperature sensor. Every load bar spans one grid column, so bars line up across rows.
-function buildCores(cores) {
-  const root = $('cores');
-  root.replaceChildren();
-  tiles = [];
-  let cols = 1;
-  for (const [kind, title] of [['P', 'Performance cores'], ['E', 'Efficient cores'], ['C', 'Cores']]) {
-    const members = cores.map((c, index) => ({ ...c, index })).filter(c => c.kind === kind);
-    if (!members.length) continue;
-    const units = kind === 'E' ? Object.values(Object.groupBy(members, c => c.cluster)) : members.map(c => [c]);
-    root.append(el('div', 'group-label', title));
-    let n = 0;
-    for (const unit of units) {
-      const first = n + 1;
-      n += unit.length;
-      const name = unit.length > 1 ? `${kind}${first}–${kind}${n}` : `${kind}${first}`;
-      const tile = el('div', 'core');
-      const bars = el('div', 'bars');
-      const fills = unit.flatMap(c => c.threads).map(th => {
-        const bar = el('div', 'bar');
-        const fill = el('i');
-        bar.append(fill);
-        bars.append(bar);
-        return [fill, th];
-      });
-      tile.style.gridColumn = `span ${Math.min(fills.length, 16)}`;
-      const t = el('span', 't', '–');
-      tile.append(t, bars, el('span', 'n', name));
-      root.append(tile);
-      tiles.push({ tile, fills, temp: t, name, cores: unit.map(c => c.index) });
-    }
-    cols = Math.max(cols, members.reduce((sum, c) => sum + c.threads.length, 0));
-  }
-  root.style.setProperty('--cols', Math.min(cols, 16));
 }
 
 // ---------- Processor page: built once from Info, filled by renderCpu ----------
@@ -186,6 +94,7 @@ function recordAll(s) {
   recordMem(s);
   recordDisk(s);
   recordNet(s);
+  recordOverview(s);
 }
 
 // A reading card, shared by the Processor and Graphics pages.
@@ -582,91 +491,6 @@ function renderGpuPrograms(progs) {
 }
 
 // ---------- pages ----------
-
-function renderOverview(s) {
-  text('cpu-load', Math.round(s.cpu));
-  setTemp('cpu-temp', s.cpu_temp, cpuLimits);
-  text('cpu-power', fixed(s.cpu_power));
-  setLimit('cpu-limit', s);
-  text('cpu-clock', fixed(s.clock_ghz, 2));
-  let hottest = null;
-  for (const t of tiles) {
-    const known = t.cores.map(i => s.core_temps[i]).filter(v => v != null);
-    const hot = known.length ? Math.max(...known) : null;
-    const state = hot == null ? null : tempState(hot, cpuLimits);
-    t.temp.textContent = hot == null ? '–' : temp(hot) + '°';
-    t.temp.className = 't' + (state ? ' ' + state[0] : '');
-    const loads = t.fills.map(([fill, th]) => {
-      const v = s.threads[th] ?? 0;
-      fill.style.height = v.toFixed(1) + '%';
-      return Math.round(v) + ' %';
-    });
-    const heat = hot == null ? '' : `, ${tempText(hot)}${state ? ' (' + state[1].toLowerCase() + ')' : ''}`;
-    t.tile.title = `${t.name}: ${loads.join(', ')}${heat}`;
-    if (hot != null && (!hottest || hot > hottest.temp)) hottest = { name: t.name, temp: hot };
-  }
-  text('cpu-hot', hottest ? `${hottest.name} · ${temp(hottest.temp)}` : '–');
-
-  const g = s.gpu || {};
-  text('gpu-load', fixed(g.load));
-  setTemp('gpu-temp', g.temp, gpuLimits(g));
-  text('vram-used', gib(g.vram_used));
-  $('vram-fill').style.width = g.vram_used == null || !info.vram_total ? '0' : (g.vram_used / info.vram_total * 100).toFixed(1) + '%';
-  $('vram-meter').setAttribute('aria-valuenow', gib(g.vram_used));
-  text('gpu-power', fixed(g.power_w));
-  text('gpu-clock', g.clock_mhz == null ? '–' : (g.clock_mhz / 1000).toFixed(2));
-  text('gpu-fan', fixed(g.fan));
-
-  const ramPct = s.ram_used / info.ram_total * 100;
-  text('ram-used', gib(s.ram_used));
-  text('ram-free', gib(info.ram_total - s.ram_used));
-  text('ram-pct', Math.round(ramPct));
-  $('ram-fill').style.width = ramPct.toFixed(1) + '%';
-  $('ram-meter').setAttribute('aria-valuenow', Math.round(ramPct));
-
-  const [rd, rdUnit] = rate(s.disks.reduce((a, d) => a + d.read, 0));
-  const [wr, wrUnit] = rate(s.disks.reduce((a, d) => a + d.write, 0));
-  text('disk-read', rd); text('disk-read-unit', rdUnit);
-  text('disk-write', wr); text('disk-write-unit', wrUnit);
-  text('disk-sub', s.disks.length === 1 ? '1 drive' : s.disks.length + ' drives');
-  renderDriveList(s.disks);
-
-  const [down, downUnit] = rate(s.net_down);
-  const [up, upUnit] = rate(s.net_up);
-  text('net-down', down); text('net-down-unit', downUnit);
-  text('net-up', up); text('net-up-unit', upUnit);
-  text('net-rx', bytes(s.net_rx));
-  text('net-tx', bytes(s.net_tx));
-}
-
-let driveKey = '';
-function renderDriveList(disks) {
-  const key = disks.map(d => d.mount).join();
-  if (key !== driveKey) {
-    driveKey = key;
-    $('drive-list').replaceChildren(...disks.map(d => {
-      const row = el('div', 'meter-row');
-      row.dataset.mount = d.mount;
-      const label = el('div', 'meter-label');
-      label.append(el('span', null, d.mount + (d.label ? ' ' + d.label : '')), el('span'));
-      const meter = el('div', 'meter');
-      meter.setAttribute('role', 'meter');
-      meter.setAttribute('aria-label', d.mount + ' space used');
-      meter.append(el('i'));
-      row.append(label, meter);
-      return row;
-    }));
-  }
-  for (const d of disks) {
-    const row = $('drive-list').querySelector(`[data-mount="${d.mount}"]`);
-    const used = d.total ? (1 - d.free / d.total) * 100 : 0;
-    const free = row.querySelector('.meter-label span:last-child');
-    free.innerHTML = `<b>${bytes(d.free)}</b> free`;
-    row.title = `${d.mount} ${d.label}: ${bytes(d.free)} free of ${bytes(d.total)}`;
-    row.querySelector('.meter i').style.width = used.toFixed(1) + '%';
-    row.querySelector('.meter').setAttribute('aria-valuenow', Math.round(used));
-  }
-}
 
 function renderCpu(s) {
   const TJ = info.tjmax ?? 100;
@@ -1624,6 +1448,467 @@ function renderNetwork(s) {
   ].filter(([, v]) => v).map(([key, v]) => pair(key, v)));
 }
 
+// ---------- Overview: one row per component, then programs beside the readings you choose ----------
+
+// The page's controls: the strips' hovered second, the programs' order, the tile editor.
+const ovView = { hover: null, prog: { key: 'cpu', dir: 'desc' }, editing: false, adding: false, addComp: 'cpu' };
+let ovRows = null;
+let lastGpuEngines = null;
+const OV_PROGRAM_ROWS = 6;
+const COMPONENTS = [['cpu', 'Processor'], ['gpu', 'Graphics'], ['memory', 'Memory'], ['disks', 'Disks'], ['network', 'Network']];
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const sumOf = a => a.reduce((x, y) => x + (y || 0), 0);
+
+// Series only this page charts: the fullest volume's free space and its letter.
+function recordOverview(s) {
+  const full = s.disks.reduce((a, v) => (!a || usedOf(v) > usedOf(a) ? v : a), null);
+  add('disk-free', full?.free);
+}
+
+// A reading: a figure, its bar (pct, an optional warm zone, the bar's colour) and a note.
+const reading = (label, value, unit, pct, note, more = {}) => ({ label, value, unit, pct, note, zone: null, tone: '', ...more });
+const noReading = (label, note) => reading(label, '–', '', 0, note);
+
+// Each component as its page judges it: tone, verdict and reason from the page's own function,
+// its two lead figures, and the strip it draws (lead series, scale, colour of each second).
+function overviewRows(s) {
+  const rows = [];
+  const lead = lastPrograms?.length ? lastPrograms.reduce((a, p) => (p.cpu > a.cpu ? p : a)) : null;
+  const [cv, cw] = cpuVerdict(s, lead);
+  const tj = info.tjmax ?? 100;
+  const heldKinds = line('cpu-limit');
+  rows.push({ id: 'cpu', name: 'Processor', spec: info.cpu_name.replace(/^(Intel Core|AMD) /, ''), tone: info.temp_error ? 'normal' : s.cpu_limit || 'normal', verdict: cv, why: cw,
+    figs: [reading('Load', Math.round(s.cpu), '%', s.cpu, s.cpu_power != null ? `${Math.round(s.cpu_power)} W` : ''),
+      s.cpu_temp == null ? noReading('Temperature', 'needs administrator')
+        : reading('Temperature', temp(s.cpu_temp), tempUnit(), s.cpu_temp / tj * 100, `limit ${tempText(tj)}`,
+          { zone: [(tj - 15) / tj * 100, 15 / tj * 100], tone: tempState(s.cpu_temp, cpuLimits)?.[0] ?? '' })],
+    strip: { key: 'cpu', max: 100, kind: i => heldKinds.at(i - line('cpu').length) || '', read: v => Math.round(v) + ' %' } });
+
+  const g = s.gpu;
+  if (g && !info.gpu_error) {
+    const [gv, gw, gt] = gpuVerdict(g, lastGpuEngines, lastGpuPrograms || []);
+    const limit = g.temp != null && g.temp_margin != null ? g.temp + g.temp_margin : GPU_LIMITS[2];
+    const held = line('gpu-held');
+    rows.push({ id: 'gpu', name: 'Graphics', spec: (info.gpu_name || '').replace(/^NVIDIA (GeForce )?/, ''), tone: gt, verdict: gv, why: gw,
+      figs: [reading('Load', Math.round(g.load ?? 0), '%', g.load ?? 0, g.power_w != null ? `${Math.round(g.power_w)} of ${Math.round(g.power_limit_w ?? 0)} W` : ''),
+        g.temp == null ? noReading('Temperature', '')
+          : reading('Temperature', temp(g.temp), tempUnit(), g.temp / limit * 100, g.temp_margin != null ? `${tempDelta(g.temp_margin)} below its limit` : '',
+            { zone: [(limit - 15) / limit * 100, 15 / limit * 100], tone: tempState(g.temp, gpuLimits(g))?.[0] ?? '' })],
+      strip: { key: 'gpu', max: 100, kind: i => ({ power: 'power', heat: 'heat', hw: 'heat' })[held.at(i - line('gpu').length)] || '', read: v => Math.round(v) + ' %' } });
+  } else {
+    rows.push({ id: 'gpu', name: 'Graphics', spec: '', tone: 'normal', verdict: 'No graphics card readings', why: info.gpu_error || '',
+      figs: [noReading('Load', ''), noReading('Temperature', '')], strip: { key: 'gpu', max: 100, kind: () => '', read: () => '–' } });
+  }
+
+  const total = info.ram_total, limit = s.ram_commit_limit;
+  const [mt, mv, mw] = memVerdict(s, lastBreakdown, lastMemPrograms);
+  const reads = line('mem-paging'), avail = line('mem-avail');
+  rows.push({ id: 'memory', name: 'Memory', spec: `${gib(lastBreakdown?.installed || total, 0)} GB`, tone: mt, verdict: mv, why: mw,
+    figs: [reading('In use', gib(s.ram_used), 'GB', s.ram_used / total * 100, `of ${gib(total, 0)} GB`, { tone: memShort(total - s.ram_used) ? 'serious' : '' }),
+      limit ? reading('Committed', gib(s.ram_commit), 'GB', s.ram_commit / limit * 100, `of ${gib(limit)} GB`, { zone: [80, 20], tone: s.ram_commit / limit >= 0.8 ? 'warning' : '' })
+        : noReading('Committed', '')],
+    strip: { key: 'mem-used', max: total, kind: i => ({ power: 'power', heat: 'heat' })[pagingKind(reads.at(i - line('mem-used').length), avail.at(i - line('mem-used').length))] || '',
+      read: v => gib(v) + ' GB' } });
+
+  const drives = driveRows(s);
+  const [dt, dv, dw] = diskVerdict(drives);
+  const busiest = drives.length ? busiestRow(drives) : null;
+  const full = s.disks.reduce((a, v) => (!a || usedOf(v) > usedOf(a) ? v : a), null);
+  const size = drives.reduce((a, r) => a + r.size, 0);
+  const resp = busiest ? line('drive-resp:' + busiest.disk) : [];
+  rows.push({ id: 'disks', name: 'Disks', spec: [drives.length && (drives.length === 1 ? '1 drive' : drives.length + ' drives'), size && tb(size)].filter(Boolean).join(' · '),
+    tone: dt, verdict: dv, why: dw,
+    figs: [busiest ? reading('Active time', Math.round(busiest.active), '%', busiest.active, `busiest · ${busiest.label}`) : noReading('Active time', ''),
+      full ? reading(`${full.mount} free`, gbWhole(full.free), 'GB', usedOf(full) * 100, `of ${gbWhole(full.total)} GB`,
+        { zone: [90, 10], tone: usedOf(full) >= 0.97 ? 'serious' : usedOf(full) >= 0.9 ? 'warning' : '' }) : noReading('Free', '')],
+    strip: { key: busiest ? 'drive-active:' + busiest.disk : 'drives-none', max: 100,
+      kind: i => (busiest && resp.at(i - line('drive-active:' + busiest.disk).length) > busiest.slowMs ? 'hw' : ''), read: v => Math.round(v) + ' % active' } });
+
+  const details = lastNetDetails || new Map();
+  const a = inUseAdapter(s.adapters, details);
+  const [nt, nv, nw] = netVerdict(a, a && details.get(a.name), a);
+  const link = a?.link_bps;
+  const errs = a ? line('errors:' + a.name) : [];
+  rows.push({ id: 'network', name: 'Network', spec: a?.kind || '', tone: nt, verdict: nv, why: nw,
+    figs: a ? [reading('Download', mbit(a.down), 'Mbit/s', link ? a.down * 8 / link * 100 : 0, link ? `of ${linkText(link)}` : ''),
+      reading('Upload', mbit(a.up), 'Mbit/s', link ? a.up * 8 / link * 100 : 0, 'lighter blue', { tone: 'light' })]
+      : [noReading('Download', ''), noReading('Upload', '')],
+    strip: { key: a ? 'down:' + a.name : 'down-none', max: link ? link / 8 : Math.max(1, ...known(line(a ? 'down:' + a.name : 'down'))),
+      kind: i => (errs.at(i - line('down:' + a?.name).length) > 0 ? 'heat' : ''), read: v => mbit(v) + ' Mbit/s' } });
+  return rows;
+}
+
+// "All normal", or the most serious warm verdict with its component; grey never headlines.
+function overviewSummary(rows) {
+  const warm = rows.filter(r => r.tone === 'heat').concat(rows.filter(r => r.tone === 'full'));
+  if (!warm.length) return ['normal', 'All normal', 'Nothing needs a look.'];
+  const lead = warm[0];
+  // Drive letters keep their capital: "Disks: D: is almost full".
+  const verdict = /^[A-Z][a-z]/.test(lead.verdict) ? lead.verdict[0].toLowerCase() + lead.verdict.slice(1) : lead.verdict;
+  return [lead.tone, `${lead.name}: ${verdict}` + (warm.length > 1 ? ` · ${warm.length - 1} more` : ''),
+    lead.why + (warm[1] ? ` Also ${warm[1].name}: ${warm[1].verdict}.` : '')];
+}
+
+// The tiles you can choose: every reading of the pages, grouped by component in the picker.
+// The ids are kept in the settings; main.rs knows the same list.
+function overviewReadings(s, rows) {
+  const R = Object.fromEntries(rows.map(r => [r.id, r]));
+  const g = s.gpu || {};
+  const a = inUseAdapter(s.adapters, lastNetDetails || new Map());
+  const errs = a ? sumOf(line('errors:' + a.name)) : 0;
+  const pl = s.cpu_pl2 || s.cpu_pl1;
+  const rate = key => Math.max(1, ...known(line(key)));
+  const full = s.disks.reduce((x, v) => (!x || usedOf(v) > usedOf(x) ? v : x), null);
+  return [
+    ['cpu-load', 'cpu', R.cpu.figs[0], R.cpu.strip],
+    ['cpu-temp', 'cpu', R.cpu.figs[1], { key: 'cpu-temp', max: info.tjmax ?? 100 }],
+    ['cpu-power', 'cpu', s.cpu_power == null ? noReading('Power', 'needs administrator')
+      : reading('Power', Math.round(s.cpu_power), 'W', pl ? s.cpu_power / pl * 100 : 0, [s.cpu_pl1 && `PL1 ${Math.round(s.cpu_pl1)} W`, s.cpu_pl2 && `PL2 ${Math.round(s.cpu_pl2)} W`].filter(Boolean).join(' · ')),
+    { key: 'cpu-power', max: pl || rate('cpu-power') }],
+    ['gpu-load', 'gpu', R.gpu.figs[0], R.gpu.strip],
+    ['gpu-temp', 'gpu', R.gpu.figs[1], { key: 'gpu-temp', max: g.temp != null && g.temp_margin != null ? g.temp + g.temp_margin : 100 }],
+    ['gpu-power', 'gpu', g.power_w == null ? noReading('Power', '')
+      : reading('Power', Math.round(g.power_w), 'W', g.power_limit_w ? g.power_w / g.power_limit_w * 100 : 0, g.power_limit_w ? `limit ${Math.round(g.power_limit_w)} W` : ''),
+    { key: 'gpu-power', max: g.power_limit_w || rate('gpu-power') }],
+    ['gpu-vram', 'gpu', g.vram_used == null || !info.vram_total ? noReading('Video memory', '')
+      : reading('Video memory', gib(g.vram_used), 'GB', g.vram_used / info.vram_total * 100, `of ${gib(info.vram_total, 0)} GB`),
+    { key: 'vram', max: info.vram_total || rate('vram') }],
+    ['mem-used', 'memory', R.memory.figs[0], R.memory.strip],
+    ['mem-commit', 'memory', R.memory.figs[1], { key: 'commit', max: s.ram_commit_limit || rate('commit') }],
+    ['mem-paging', 'memory', s.paging == null ? noReading('Paging to disk', '')
+      : reading('Paging to disk', Math.round(s.paging), 'reads/s', s.paging / 200 * 100, s.paging < 0.5 ? 'None' : 'reading from disk'),
+    { key: 'mem-paging', max: 200, kind: R.memory.strip.kind }],
+    ['disk-active', 'disks', R.disks.figs[0], R.disks.strip],
+    ['disk-free', 'disks', R.disks.figs[1], { key: 'disk-free', max: full?.total || 1 }],
+    ['disk-read', 'disks', reading('Read', mbs(sumOf(s.drives.map(d => d.read))), 'MB/s', 0, 'all drives', { noBar: true }), { key: 'drives-read', max: rate('drives-read') }],
+    ['disk-write', 'disks', reading('Write', mbs(sumOf(s.drives.map(d => d.write))), 'MB/s', 0, 'all drives', { noBar: true }), { key: 'drives-write', max: rate('drives-write') }],
+    ['net-down', 'network', R.network.figs[0], R.network.strip],
+    ['net-up', 'network', R.network.figs[1], { key: a ? 'up:' + a.name : 'up-none', max: a?.link_bps ? a.link_bps / 8 : rate('up') }],
+    ['net-errors', 'network', reading('Errors', errs, errs === 1 ? 'packet' : 'packets', Math.min(100, errs), 'last 2 minutes', { tone: errs ? 'warning' : '' }),
+      { key: a ? 'errors:' + a.name : 'errors-none', max: Math.max(5, ...known(line(a ? 'errors:' + a.name : 'x'))), kind: i => (line('errors:' + a?.name)[i] > 0 ? 'heat' : '') }],
+  ].map(([id, comp, fig, strip]) => ({ id, comp, fig, strip: { kind: () => '', ...strip } }));
+}
+
+// A figure with its bar, the shape of the pages' reading cards.
+function figure(cls) {
+  const box = el('div', cls), label = el('span', 'label'), v = el('b'), unit = el('i'), value = el('div', 'value');
+  value.append(v, unit);
+  const zone = el('span', 'zone'), fill = el('span', 'fill'), gauge = el('div', 'gauge');
+  gauge.setAttribute('aria-hidden', 'true');
+  gauge.append(zone, fill);
+  const note = el('span', 'ov-note');
+  box.append(label, value, gauge, note);
+  return { box, label, v, unit, zone, fill, gauge, note };
+}
+
+function setFigure(f, r) {
+  f.label.textContent = r.label;
+  f.v.textContent = r.value;
+  f.unit.textContent = r.unit;
+  f.gauge.hidden = !!r.noBar;
+  f.fill.className = 'fill' + (r.tone ? ' ' + r.tone : '');
+  f.fill.style.width = clamp(r.pct || 0, 0, 100).toFixed(1) + '%';
+  f.zone.hidden = !r.zone;
+  if (r.zone) { f.zone.style.left = r.zone[0].toFixed(1) + '%'; f.zone.style.width = r.zone[1].toFixed(1) + '%'; }
+  f.note.textContent = r.note;
+}
+
+// 120 marks: height is the reading on the strip's fixed scale (never below 4 %, so an idle
+// second still shows on the baseline), colour is the page's state for that second.
+function vstrip() {
+  const strip = el('div', 'vstrip');
+  strip.setAttribute('role', 'img');
+  strip.replaceChildren(...Array.from({ length: HISTORY }, () => el('i')));
+  strip.addEventListener('pointermove', e => {
+    const r = strip.getBoundingClientRect();
+    const i = clamp(Math.floor((e.clientX - r.left) / r.width * HISTORY), 0, HISTORY - 1);
+    if (i !== ovView.hover) { ovView.hover = i; paintOverviewStrips(); }
+  });
+  strip.addEventListener('pointerleave', () => { ovView.hover = null; paintOverviewStrips(); });
+  return strip;
+}
+
+function paintStripValues(strip, s) {
+  const values = line(s.key), off = HISTORY - values.length;
+  const cells = strip.children;
+  for (let c = 0; c < HISTORY; c++) {
+    const v = c < off ? null : values[c - off];
+    cells[c].className = (v == null ? 'empty' : s.kind(c - off) || '') + (ovView.hover === c ? ' at' : '');
+    cells[c].style.height = v == null ? '0' : clamp(v / s.max * 100, 4, 100).toFixed(1) + '%';
+  }
+}
+
+let ovStrips = [];
+function paintOverviewStrips() {
+  for (const [strip, s] of ovStrips) paintStripValues(strip, s);
+  const rows = ovRows?.model;
+  if (!rows) return;
+  if (ovView.hover == null) {
+    $('ov-at').replaceChildren(el('b', null, '2 min'), ' Hover any strip to read every component at that second.');
+    return;
+  }
+  const ago = HISTORY - 1 - ovView.hover;
+  const at = key => line(key).at(-1 - ago);
+  $('ov-at').replaceChildren(el('b', null, ago ? ago + ' s ago' : 'Now'),
+    ' ' + rows.map(r => r.name + ' ' + (at(r.strip.key) == null ? '–' : r.strip.read(at(r.strip.key)))).join(' · '));
+}
+
+function buildOverview() {
+  if (ovRows) return;
+  ovRows = { list: COMPONENTS.map(([id]) => {
+    const row = el('a', 'card ov-row');
+    row.href = '#' + id;
+    const who = el('div', 'ov-who'), icon = el('span', 'status-icon'), text = el('div');
+    icon.setAttribute('aria-hidden', 'true');
+    const head = el('div', 'ov-name'), name = el('b'), spec = el('span', 'sub'), verdict = el('div', 'ov-verdict'), why = el('div', 'ov-why');
+    head.append(name, spec, el('span', 'chev', '›'));
+    text.append(head, verdict, why);
+    who.append(icon, text);
+    const figs = [figure('ov-fig'), figure('ov-fig')];
+    const strip = vstrip();
+    row.append(who, figs[0].box, figs[1].box, strip);
+    $('ov-rows').append(row);
+    return { id, row, name, spec, verdict, why, figs, strip };
+  }) };
+  $('ov-edit').addEventListener('click', () => { ovView.editing = !ovView.editing; ovView.adding = false; rerender(); });
+  $('ov-picker-close').addEventListener('click', () => { ovView.adding = false; rerender(); });
+  $('ov-picker').addEventListener('keydown', e => { if (e.key === 'Escape') { ovView.adding = false; rerender(); $('ov-edit').focus(); } });
+}
+
+// The readings you chose, in your order. Rebuilt only when the choice, the order or edit mode changes.
+function renderTiles(s, readings) {
+  const grid = $('ov-tiles');
+  const key = (ovView.editing ? 'edit:' : '') + settings.readings.join();
+  if (grid.dataset.key !== key) {
+    grid.dataset.key = key;
+    grid.classList.toggle('editing', ovView.editing);
+    grid.replaceChildren(...settings.readings.map(id => readings.find(r => r.id === id)).filter(Boolean).map(r => tile(r)));
+    if (ovView.editing) {
+      const add = el('button', 'ov-add', '+ Add a reading');
+      add.type = 'button';
+      add.setAttribute('aria-expanded', ovView.adding);
+      add.addEventListener('click', () => { ovView.adding = !ovView.adding; rerender(); });
+      grid.append(add);
+    }
+  }
+  const tones = Object.fromEntries(ovRows.model.map(r => [r.id, r.tone]));
+  for (const t of grid.querySelectorAll('.ov-tile')) {
+    const r = readings.find(x => x.id === t.dataset.id);
+    setFigure(t.fig, r.fig);
+    t.classList.toggle('full', tones[r.comp] === 'full');
+    t.classList.toggle('heat', tones[r.comp] === 'heat');
+    ovStrips.push([t.strip, r.strip]);
+  }
+  text('ov-readings-hint', ovView.editing ? 'Drag a tile by its handle · × removes it' : 'Your choice, kept between sessions');
+  $('ov-edit').textContent = ovView.editing ? 'Done' : 'Edit';
+  $('ov-edit').setAttribute('aria-pressed', ovView.editing);
+  renderPicker(readings);
+}
+
+function tile(r) {
+  const comp = COMPONENTS.find(([id]) => id === r.comp)[1];
+  const t = el('section', 'card ov-tile');
+  t.dataset.id = r.id;
+  t.setAttribute('aria-label', `${comp} ${r.fig.label}`);
+  const head = el('div', 'ov-tile-head');
+  if (ovView.editing) {
+    const grip = el('button', 'ov-grip');
+    grip.type = 'button';
+    grip.title = 'Drag to move';
+    grip.setAttribute('aria-label', `Move ${comp} ${r.fig.label}: drag it, or use the arrow keys`);
+    // Six dots, the usual sign for "drag me".
+    const NS = 'http://www.w3.org/2000/svg', dots = document.createElementNS(NS, 'svg');
+    dots.setAttribute('viewBox', '0 0 10 14');
+    dots.setAttribute('aria-hidden', 'true');
+    for (const [cx, cy] of [[2.5, 2.5], [7.5, 2.5], [2.5, 7], [7.5, 7], [2.5, 11.5], [7.5, 11.5]]) {
+      const c = document.createElementNS(NS, 'circle');
+      c.setAttribute('cx', cx);
+      c.setAttribute('cy', cy);
+      c.setAttribute('r', 1.3);
+      dots.append(c);
+    }
+    grip.append(dots);
+    grip.addEventListener('pointerdown', e => startDrag(e, t));
+    grip.addEventListener('keydown', e => {
+      const by = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -2, ArrowDown: 2 }[e.key];
+      if (by == null) return;
+      e.preventDefault();
+      const tiles = [...$('ov-tiles').querySelectorAll('.ov-tile')];
+      const to = clamp(tiles.indexOf(t) + by, 0, tiles.length - 1);
+      const ref = tiles[to];
+      if (ref === t) return;
+      ref.parentNode.insertBefore(t, by > 0 ? ref.nextSibling : ref);
+      keepOrder();
+      grip.focus();
+    });
+    head.append(grip);
+  }
+  head.append(el('span', 'sub', comp), el('b', null, r.fig.label));
+  if (ovView.editing) {
+    const remove = el('button', 'ov-remove', '×');
+    remove.type = 'button';
+    remove.title = 'Remove';
+    remove.setAttribute('aria-label', `Remove ${comp} ${r.fig.label}`);
+    remove.addEventListener('click', () => { settings.readings = settings.readings.filter(id => id !== r.id); save(); rerender(); });
+    head.append(remove);
+  }
+  const fig = figure('ov-tile-fig');
+  fig.label.hidden = true;
+  const strip = vstrip();
+  strip.setAttribute('aria-label', `${comp} ${r.fig.label}, last 2 minutes`);
+  t.append(head, fig.box, strip);
+  t.fig = fig;
+  t.strip = strip;
+  return t;
+}
+
+// The tiles' order on screen becomes the saved order, without rebuilding them.
+function keepOrder() {
+  const grid = $('ov-tiles');
+  settings.readings = [...grid.querySelectorAll('.ov-tile')].map(t => t.dataset.id);
+  grid.dataset.key = 'edit:' + settings.readings.join();
+  save();
+}
+
+// Drag: the tile follows the pointer but stays inside the zone; a dashed slot shows where it
+// lands and moves to the cell under the tile's centre, the other tiles closing up around it.
+function startDrag(e, t) {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  const grid = $('ov-tiles'), box = t.getBoundingClientRect();
+  const slot = el('div', 'ov-slot');
+  slot.style.height = box.height + 'px';
+  grid.insertBefore(slot, t);
+  t.classList.add('dragging');
+  t.style.width = box.width + 'px';
+  const grab = [e.clientX - box.left, e.clientY - box.top];
+  const gap = parseFloat(getComputedStyle(grid).rowGap) || 12;
+  const move = ev => {
+    const g = grid.getBoundingClientRect();
+    const x = clamp(ev.clientX - g.left - grab[0], 0, g.width - box.width), y = clamp(ev.clientY - g.top - grab[1], 0, g.height - box.height);
+    t.style.left = x + 'px';
+    t.style.top = y + 'px';
+    const cols = getComputedStyle(grid).gridTemplateColumns.split(' ').length;
+    const col = clamp(Math.floor((x + box.width / 2) / (g.width / cols)), 0, cols - 1), row = Math.floor((y + box.height / 2) / (box.height + gap));
+    const others = [...grid.querySelectorAll('.ov-tile:not(.dragging)')];
+    grid.insertBefore(slot, others[clamp(row * cols + col, 0, others.length)] || grid.querySelector('.ov-add'));
+  };
+  const drop = () => {
+    window.removeEventListener('pointermove', move);
+    window.removeEventListener('pointerup', drop);
+    window.removeEventListener('pointercancel', drop);
+    grid.insertBefore(t, slot);
+    slot.remove();
+    t.classList.remove('dragging');
+    t.style.left = t.style.top = t.style.width = '';
+    keepOrder();
+  };
+  window.addEventListener('pointermove', move);
+  window.addEventListener('pointerup', drop);
+  window.addEventListener('pointercancel', drop);
+  move(e);
+}
+
+// Add a reading: the component first, then its readings, over the zone instead of below it.
+function renderPicker(readings) {
+  const picker = $('ov-picker');
+  picker.hidden = !(ovView.editing && ovView.adding);
+  if (picker.hidden) return;
+  const shown = settings.readings;
+  text('ov-picker-count', `${readings.filter(r => !shown.includes(r.id)).length} not shown`);
+  $('ov-picker-tabs').replaceChildren(...COMPONENTS.map(([id, name]) => {
+    const b = el('button', null, name);
+    b.type = 'button';
+    b.setAttribute('role', 'tab');
+    b.setAttribute('aria-selected', ovView.addComp === id);
+    b.addEventListener('click', () => { ovView.addComp = id; rerender(); });
+    return b;
+  }));
+  $('ov-picker-list').replaceChildren(...readings.filter(r => r.comp === ovView.addComp).map(r => {
+    const added = shown.includes(r.id);
+    const row = el('div', 'ov-pick');
+    const b = el('button', added ? 'added' : null, added ? 'Added ✓' : 'Add');
+    b.type = 'button';
+    b.setAttribute('aria-disabled', added);
+    b.setAttribute('aria-label', (added ? 'Already shown: ' : 'Add ') + r.fig.label);
+    b.addEventListener('click', () => { if (!added) { settings.readings = [...shown, r.id]; save(); rerender(); } });
+    row.append(el('span', null, r.fig.label), el('span', 'now', [r.fig.value, r.fig.unit].filter(Boolean).join(' ')), b);
+    return row;
+  }));
+}
+
+function renderOverviewPrograms() {
+  // The pages' tables by program name: CPU from the Processor page, private memory from the
+  // Memory page, the busiest engine from the Graphics page.
+  const key = p => programName(p).toLowerCase();
+  const byName = new Map((lastPrograms || []).map(p => [key(p), { name: programName(p), count: p.count, cpu: p.cpu, mem: null, gpu: null }]));
+  for (const p of lastMemPrograms || []) { const r = byName.get(key(p)); if (r) r.mem = p.ram; }
+  for (const p of lastGpuPrograms || []) { const r = byName.get(key(p)); if (r) r.gpu = gpuOf(p); }
+  const list = [...byName.values()];
+  const empty = $('ov-prog-empty');
+  empty.hidden = list.length > 0;
+  if (!list.length) empty.textContent = 'Reading the programs…';
+  const { key: k, dir } = ovView.prog;
+  const cmp = k === 'name' ? (a, b) => a.name.localeCompare(b.name) : (a, b) => (a[k] ?? -1) - (b[k] ?? -1);
+  const shown = list.sort((a, b) => (dir === 'asc' ? 1 : -1) * cmp(a, b)).slice(0, OV_PROGRAM_ROWS);
+  const top = Math.max(1, ...list.map(p => p.cpu));
+  $('ov-prog-rows').replaceChildren(...shown.map(p => {
+    const name = el('td', 'name', p.name);
+    name.title = p.name;
+    const bar = el('span', 'mini'), fill = el('i');
+    fill.style.width = (p.cpu / top * 100).toFixed(1) + '%';
+    bar.append(fill);
+    const cell = el('div', 'cpu-cell');
+    cell.append(bar, el('span', null, p.cpu.toFixed(1)));
+    const cpu = el('td');
+    cpu.append(cell);
+    const tr = el('tr');
+    tr.append(name, el('td', 'num count opt', p.count), cpu, el('td', 'num', p.mem == null ? '–' : Math.round(p.mem / 2 ** 20).toLocaleString('en-US')),
+      el('td', 'num opt', p.gpu == null || p.gpu < 0.5 ? '–' : Math.round(p.gpu)));
+    return tr;
+  }));
+}
+
+function renderOverview(s) {
+  const d = s.detail || {};
+  if (d.programs) lastPrograms = d.programs;
+  if (d.memory_programs) lastMemPrograms = d.memory_programs;
+  if (d.memory) lastBreakdown = d.memory;
+  if (d.gpu_programs) lastGpuPrograms = d.gpu_programs;
+  if (d.gpu_engines) lastGpuEngines = d.gpu_engines;
+  if (d.drives) lastDriveInfo = d.drives;
+  if (d.adapters) lastNetDetails = new Map(d.adapters.map(x => [x.name, x]));
+
+  const rows = overviewRows(s);
+  ovRows.model = rows;
+  const [tone, verdict, why] = overviewSummary(rows);
+  text('ov-verdict', verdict);
+  text('ov-why', why);
+  $('ov-status').className = 'status ' + tone;
+  $('ov-status-card').classList.toggle('heat', tone === 'heat');
+  $('ov-status-card').classList.toggle('full', tone === 'full');
+  const a = inUseAdapter(s.adapters, lastNetDetails || new Map());
+  text('ov-head-sub', [info.cpu_name, info.gpu_name?.replace(/^NVIDIA (GeForce )?/, ''), `${gib(lastBreakdown?.installed || info.ram_total, 0)} GB`,
+    s.drives.length && (s.drives.length === 1 ? '1 drive' : s.drives.length + ' drives'), a?.kind].filter(Boolean).join(' · '));
+
+  ovStrips = [];
+  for (const [i, r] of rows.entries()) {
+    const v = ovRows.list[i];
+    v.row.className = 'card ov-row ' + r.tone;
+    v.row.setAttribute('aria-label', `${r.name}: ${r.verdict}`);
+    v.name.textContent = r.name;
+    v.spec.textContent = r.spec;
+    v.verdict.textContent = r.verdict;
+    v.why.textContent = r.why;
+    r.figs.forEach((f, k) => setFigure(v.figs[k], f));
+    v.strip.setAttribute('aria-label', `${r.name}: the last 2 minutes, one mark per second`);
+    ovStrips.push([v.strip, r.strip]);
+  }
+  renderTiles(s, overviewReadings(s, rows));
+  paintOverviewStrips();
+  renderOverviewPrograms();
+}
+
 const RENDER = { overview: renderOverview, cpu: renderCpu, gpu: renderGpu, memory: renderMemory, disks: renderDisks, network: renderNetwork };
 
 function render(s) {
@@ -1647,7 +1932,8 @@ function go(name) {
   window.scrollTo(0, 0); // a page opens at its top, not at the last page's scroll
   document.querySelectorAll('.tabs a').forEach(a => a.setAttribute('aria-current', a.hash === '#' + page ? 'page' : 'false'));
   // The sampler adds the page's extra data (processes, modules, adapter details) only while it is open.
-  if (tauri) invoke('set_page', { page: ['cpu', 'gpu', 'memory', 'disks', 'network'].includes(page) ? page : '' });
+  ovView.adding = false;
+  if (tauri) invoke('set_page', { page: ['overview', 'cpu', 'gpu', 'memory', 'disks', 'network'].includes(page) ? page : '' });
   if (page === 'settings') listScreens().catch(e => console.error(e));
   if (last) render(last);
 }
@@ -1691,10 +1977,11 @@ sortable($('drive-table'), diskView.sort, rerender);
 sortable($('disk-prog-table'), diskView.prog, () => renderDiskPrograms());
 sortable($('net-prog-table'), netView.prog, () => renderNetPrograms());
 $('net-prog-filter').addEventListener('input', e => { netView.query = e.target.value; renderNetPrograms(); });
+sortable($('ov-prog-table'), ovView.prog, () => renderOverviewPrograms());
 
 // ---------- settings ----------
 
-let settings = { unit: 'C', theme: 'system', widgets: {}, screen: '', row: 0, col: 4, layout: 'column', align: 'left' };
+let settings = { unit: 'C', theme: 'system', widgets: {}, screen: '', row: 0, col: 4, layout: 'column', align: 'left', readings: ['cpu-power', 'gpu-vram', 'mem-paging', 'disk-read'] };
 
 // The 5 x 5 position picker, one radio per cell, named like a compass.
 const ROWS = ['Top', 'Upper', 'Middle', 'Lower', 'Bottom'];
@@ -1904,7 +2191,6 @@ function demoSource() {
 // ---------- start ----------
 
 async function boot() {
-  bindCharts(document);
   go(location.hash.slice(1));
   if (tauri) {
     text('source', 'Live');

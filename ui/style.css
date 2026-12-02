@@ -105,20 +105,16 @@ body { display: flex; flex-direction: column; }
 main { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .page { flex: 1; }
 .page[hidden] { display: none !important; }
-.grid, .detail {
+.detail {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
   padding: 0 16px 16px;
 }
-/* Overview: CPU, disks and network take half the width, GPU and memory a quarter. */
-.grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-.grid .cpu, .grid .disks, .grid .net, .span-2 { grid-column: span 2; }
 .detail { align-content: start; }
 /* Wide windows: the header and the pages keep a readable width, centered. Narrower, they fill it. */
-.top, .grid, .detail { width: 100%; max-width: 1600px; margin-inline: auto; }
+.top, .detail { width: 100%; max-width: 1600px; margin-inline: auto; }
 .span-all { grid-column: 1 / -1; }
-.detail .chart { flex: none; height: 150px; }
 
 .card {
   container-type: inline-size;
@@ -140,8 +136,6 @@ main { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .card-head .sub { color: var(--ink-3); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* Figures. Live values use tabular digits so they do not jitter as they change every second. */
-.figures { display: flex; flex-wrap: wrap; gap: 8px 28px; }
-.fig { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .label { color: var(--ink-3); font-size: 12px; }
 .value { display: flex; align-items: baseline; gap: 3px; white-space: nowrap; }
 .value b { font: 600 26px/1.1 var(--font-display); font-variant-numeric: tabular-nums; color: var(--ink-1); }
@@ -168,59 +162,12 @@ main { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .serious { --c: var(--serious); }
 .critical { --c: var(--critical); }
 
-/* Charts are canvases sized by CSS; the script matches their pixel buffer to this box.
-   Zero basis plus a minimum: the size never follows the pixel buffer, so it cannot grow by itself. */
-.chart { display: block; width: 100%; height: 0; flex: 1 1 0; min-height: 96px; }
-.chart.tall { min-height: 128px; }
-
-/* Per-core grid: one column per thread (set by the script), tiles span their thread count. */
-.cores { display: grid; grid-template-columns: repeat(var(--cols, 16), minmax(0, 1fr)); gap: 6px; }
-.group-label { grid-column: 1 / -1; color: var(--ink-3); font-size: 11px; margin-top: 4px; }
-.group-label:first-child { margin-top: 0; }
 
 .note { margin: -4px 0 0; color: var(--ink-3); font-size: 12px; }
 .note[hidden] { display: none; }
-/* No GPU source: keep the card and its message, drop the empty chart and meters. */
-.card.unavailable .chart, .card.unavailable .meter-row, .card.unavailable .stats { display: none; }
-/* Tile, top to bottom: temperature, one load bar per thread, core name. */
-.core {
-  background: var(--surface-2);
-  border-radius: 8px;
-  padding: 5px 5px 4px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  font-variant-numeric: tabular-nums;
-}
-.bars { display: flex; gap: 3px; height: 30px; align-self: stretch; }
-.bar { flex: 1; position: relative; background: var(--accent-track); border-radius: 3px; }
-.bar i { position: absolute; left: 0; right: 0; bottom: 0; height: 0; background: var(--accent); border-radius: 3px 3px 0 0; }
-.core .n { color: var(--ink-3); font-size: 10px; line-height: 1; }
-.core .t { color: var(--ink-2); font-size: 12px; line-height: 1.1; display: inline-flex; align-items: center; gap: 3px; }
-.core .t.warning, .core .t.serious, .core .t.critical { color: var(--ink-1); }
-.core .t.warning::before, .core .t.serious::before, .core .t.critical::before {
-  content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--c);
-}
-
-/* Meters and small stats */
-.meter-row { display: flex; flex-direction: column; gap: 6px; }
-.meter-label { display: flex; justify-content: space-between; color: var(--ink-3); font-size: 12px; font-variant-numeric: tabular-nums; }
-.meter-label b { color: var(--ink-1); font-weight: 600; }
+/* Meters */
 .meter { height: 6px; border-radius: 3px; background: var(--accent-track); overflow: hidden; }
 .meter i { display: block; height: 100%; width: 0; background: var(--accent); border-radius: 3px; }
-.stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 0; }
-.stats div { background: var(--surface-2); border-radius: 8px; padding: 7px 10px; }
-.stats dt { color: var(--ink-3); font-size: 11px; }
-.stats dd { margin: 0; color: var(--ink-2); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.stats dd b { color: var(--ink-1); font-weight: 600; font-size: 14px; }
-
-.net-cols { flex: 1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
-@container (max-width: 420px) { .net-cols { grid-template-columns: minmax(0, 1fr); gap: 14px; } }
-/* Two drives per row when the card is wide enough, so three or four drives stay compact. */
-.drive-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px 20px; }
-.drive-list .meter-label span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-right: 8px; }
-.drive-list .meter-label span:last-child { white-space: nowrap; }
 
 /* Tables and spec lists on detail pages */
 .table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
@@ -601,6 +548,107 @@ main { flex: 1; display: flex; flex-direction: column; min-height: 0; }
   .path .link i { order: -1; align-self: stretch; width: 2px; height: auto; }
 }
 
+/* Overview. The status card's head also holds the readout of the hovered second. */
+.ov-head { flex-wrap: wrap; }
+/* One row per component: who and its verdict, two figures, the last 2 minutes. The whole row
+   opens the page. Rows never change order; a warm one changes colour. */
+.ov-rows { display: flex; flex-direction: column; gap: 12px; }
+.ov-row, .ov-axis { display: grid; grid-template-columns: 330px 170px 170px minmax(0, 1fr); gap: 24px; align-items: center; }
+.ov-row { padding: 14px 18px; color: var(--ink-1); text-decoration: none; }
+.ov-row:hover { border-color: color-mix(in srgb, var(--ink-1) 22%, transparent); }
+.ov-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ov-row.full { border-color: color-mix(in srgb, var(--warning) 35%, transparent); background: linear-gradient(color-mix(in srgb, var(--warning) 6%, transparent), transparent 40%), var(--surface); }
+.ov-row.heat { border-color: color-mix(in srgb, var(--serious) 45%, transparent); background: linear-gradient(color-mix(in srgb, var(--serious) 8%, transparent), transparent 40%), var(--surface); }
+.ov-who { display: flex; align-items: flex-start; gap: 12px; min-width: 0; }
+.ov-who > div { min-width: 0; }
+.ov-name { display: flex; align-items: baseline; gap: 8px; }
+.ov-name b { font: 600 13px/1.2 var(--font-display); }
+.ov-name .sub, .ov-name .chev { color: var(--ink-3); font-size: 12px; }
+.ov-verdict { margin-top: 4px; font: 600 14px/1.3 var(--font-display); }
+.ov-why { margin-top: 2px; color: var(--ink-2); font-size: 12px; }
+.ov-row.power .status-icon { background: var(--chip); }
+.ov-row.power .status-icon::before { width: 11px; height: 2px; border-radius: 1px; background: var(--ink-2); }
+.ov-row.full .status-icon { background: color-mix(in srgb, var(--warning) 14%, transparent); }
+.ov-row.full .status-icon::before { width: 11px; height: 10px; border-radius: 0; background: var(--warning); clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+.ov-row.heat .status-icon { background: color-mix(in srgb, var(--serious) 16%, transparent); }
+.ov-row.heat .status-icon::before { width: 11px; height: 10px; border-radius: 0; background: var(--serious); clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+/* One figure size on this page: 32 px. */
+.ov-fig, .ov-tile-fig { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.ov-fig .label { color: var(--ink-2); }
+.ov-fig .value b, .ov-tile-fig .value b { font-size: 32px; line-height: 1; letter-spacing: -0.01em; }
+.ov-fig .value i, .ov-tile-fig .value i { font-size: 14px; }
+.ov-fig .value, .ov-tile-fig .value { white-space: nowrap; }
+.ov-note { color: var(--ink-3); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gauge .fill.serious { --c: var(--serious); }
+/* Strips: height = the reading on a fixed scale, colour = the page's state for that second. */
+.vstrip { flex: 1; min-width: 0; height: 64px; display: flex; align-items: flex-end; gap: 1px; border-bottom: 1px solid var(--axis); cursor: crosshair; }
+.vstrip i { flex: 1; border-radius: 1px 1px 0 0; background: color-mix(in srgb, var(--accent) 85%, transparent); }
+.vstrip i.power { background: var(--ink-2); }
+.vstrip i.heat { background: var(--serious); }
+.vstrip i.hw { background: var(--warning); }
+.vstrip i.empty { background: transparent; }
+.vstrip i.at { box-shadow: 0 0 0 1px var(--ink-1); }
+.ov-axis { margin-top: -4px; padding: 0 18px; color: var(--ink-3); font-size: 11px; }
+.ov-time { grid-column: 4; display: flex; justify-content: space-between; }
+/* Programs beside the readings you choose; one under the other in a narrow window. */
+.ov-bottom { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 12px; align-items: start; }
+.ov-readings { position: relative; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.ov-readings > .head-wrap, .ov-bottom .programs-card > .head-wrap { min-height: 30px; }
+.ov-edit, .ov-close, .ov-remove, .ov-grip, .ov-pick button, .ov-tabs button { font: inherit; cursor: pointer; }
+.ov-edit { margin-left: auto; height: 30px; padding: 0 14px; border: 1px solid var(--border); border-radius: 8px; background: transparent; color: var(--ink-1); font-size: 12px; }
+.ov-edit[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+.ov-edit:hover { background: var(--hover); }
+.ov-tiles { position: relative; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.ov-tile { gap: 6px; padding: 14px 16px 12px; min-height: 168px; box-sizing: border-box; }
+.ov-tile .vstrip { height: 40px; }
+.ov-tile.full { border-color: color-mix(in srgb, var(--warning) 35%, transparent); }
+.ov-tile.heat { border-color: color-mix(in srgb, var(--serious) 45%, transparent); }
+.ov-tile-head { display: flex; align-items: center; gap: 8px; min-height: 22px; }
+.ov-tile-head .sub { color: var(--ink-3); font-size: 12px; }
+.ov-tile-head b { font: 600 13px/1.2 var(--font-display); color: var(--ink-2); }
+.ov-tiles.editing .ov-tile { outline: 1px dashed color-mix(in srgb, var(--ink-1) 14%, transparent); outline-offset: -1px; }
+.ov-grip, .ov-remove { flex: none; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px; background: var(--chip); color: var(--ink-2); display: inline-flex; align-items: center; justify-content: center; }
+.ov-grip { cursor: grab; touch-action: none; }
+.ov-grip svg { width: 8px; height: 12px; fill: var(--ink-2); }
+.ov-remove { margin-left: auto; }
+.ov-grip:hover, .ov-remove:hover, .ov-close:hover { background: var(--hover); color: var(--ink-1); }
+.ov-tile.dragging { position: absolute; z-index: 4; pointer-events: none; border-color: color-mix(in srgb, var(--accent) 60%, transparent); box-shadow: 0 14px 32px var(--shadow); }
+.ov-slot { box-sizing: border-box; border: 1.5px dashed color-mix(in srgb, var(--accent) 70%, transparent); border-radius: 12px; background: color-mix(in srgb, var(--accent) 7%, transparent); }
+.ov-add { min-height: 168px; border: 1.5px dashed var(--border); border-radius: 12px; background: transparent; color: var(--ink-2); font: inherit; font-size: 13px; cursor: pointer; }
+.ov-add:hover { color: var(--ink-1); background: var(--hover); }
+/* Add a reading: over the zone, never pushing it down. */
+.ov-picker { position: absolute; z-index: 6; top: 40px; right: 0; width: 360px; max-width: 100%; box-sizing: border-box; padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); box-shadow: 0 16px 40px var(--shadow); display: flex; flex-direction: column; gap: 10px; }
+.ov-picker[hidden] { display: none; }
+.ov-picker-head { display: flex; align-items: center; gap: 8px; }
+.ov-picker-head .sub { color: var(--ink-3); font-size: 12px; }
+.ov-close { margin-left: auto; width: 26px; height: 26px; border: 0; border-radius: 6px; background: transparent; color: var(--ink-2); }
+.ov-tabs { display: flex; flex-wrap: wrap; gap: 2px; padding: 2px; border-radius: 8px; background: var(--chip); }
+.ov-tabs button { flex: 1; height: 28px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; color: var(--ink-2); font-size: 12px; font-weight: 500; white-space: nowrap; }
+.ov-tabs button[aria-selected="true"] { background: var(--seg-on); color: var(--ink-1); }
+.ov-pick { display: flex; align-items: center; gap: 10px; padding: 7px 4px; border-top: 1px solid var(--row-line); font-size: 12px; }
+.ov-pick > span:first-child { flex: 1; min-width: 0; }
+.ov-pick .now { color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.ov-pick button { width: 72px; height: 26px; border: 1px solid color-mix(in srgb, var(--accent) 60%, transparent); border-radius: 7px; background: transparent; color: var(--ink-1); font-size: 12px; }
+.ov-pick button.added { border-color: transparent; color: var(--ink-3); cursor: default; }
+.ov-edit:focus-visible, .ov-grip:focus-visible, .ov-remove:focus-visible, .ov-add:focus-visible, .ov-close:focus-visible, .ov-tabs button:focus-visible, .ov-pick button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+@container (max-width: 480px) { #ov-prog-table .opt { display: none; } }
+/* Narrower windows: tighter columns, then each row on two lines, then one tile per line. */
+@media (max-width: 1180px) {
+  .ov-row, .ov-axis { grid-template-columns: 250px 140px 140px minmax(0, 1fr); gap: 16px; }
+  .ov-bottom { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 860px) {
+  .ov-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .ov-who, .ov-row .vstrip { grid-column: 1 / -1; }
+  .ov-axis { grid-template-columns: minmax(0, 1fr); }
+  .ov-axis > span:first-child { display: none; }
+  .ov-time { grid-column: 1; }
+}
+@media (max-width: 480px) {
+  .ov-tiles { grid-template-columns: minmax(0, 1fr); }
+  .ov-fig .value b { font-size: 26px; }
+}
+
 /* Settings */
 .settings { display: flex; flex-direction: column; gap: 12px; padding: 0 16px 16px; width: 100%; max-width: 720px; margin-inline: auto; }
 .row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-top: 12px; border-top: 1px solid var(--border); }
@@ -686,9 +734,6 @@ button.action:focus-visible { outline: 2px solid var(--accent); outline-offset: 
 .screen-grid label:hover span { background: var(--ink-3); }
 .screen-grid input:checked + span { background: var(--accent); }
 .screen-grid input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 1px; }
-.net-cols > div { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
-.total { margin: 0; color: var(--ink-3); font-size: 12px; }
-.total b { color: var(--ink-2); font-weight: 600; font-variant-numeric: tabular-nums; }
 
 /* Hover tooltip */
 .tip {
@@ -708,15 +753,12 @@ button.action:focus-visible { outline: 2px solid var(--accent); outline-offset: 
 
 /* Side-screen widths: two columns, then one. */
 @media (max-width: 940px) {
-  .grid, .detail { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .detail { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .live { display: none; }
 }
 @media (max-width: 620px) {
   .top { padding: 12px 16px 10px; }
-  .grid, .detail { grid-template-columns: minmax(0, 1fr); }
-  .grid .cpu, .grid .disks, .grid .net, .span-2 { grid-column: auto; }
-  .net-cols { grid-template-columns: minmax(0, 1fr); gap: 16px; }
-  .figures { gap: 8px 20px; }
+  .detail { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* Desktop widgets: a transparent window holding one translucent card. */
