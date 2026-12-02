@@ -344,9 +344,147 @@
       </section>
     </section>
 
-    <!-- Disks and Network: one card per drive or adapter, built from the samples. -->
-    <section class="page detail" id="page-disks" aria-label="Disks" hidden></section>
-    <section class="page detail" id="page-network" aria-label="Network" hidden></section>
+    <section class="page detail" id="page-disks" aria-label="Disks" hidden>
+      <section class="card span-all status-card" id="disk-status-card">
+        <div class="card-head"><h2>Disks</h2><span class="sub" id="disk-head-sub"></span></div>
+        <div class="status normal" id="disk-status">
+          <span class="status-icon" aria-hidden="true"></span>
+          <b id="disk-verdict">–</b>
+          <span class="why" id="disk-why"></span>
+        </div>
+      </section>
+
+      <div class="span-all pick-line">
+        <span class="label">Readings for</span>
+        <span class="segmented" role="radiogroup" aria-label="Readings for" id="disk-picks"></span>
+        <span class="hint">or click a drive below</span>
+      </div>
+
+      <div class="kpis span-all" id="disk-kpis"></div>
+
+      <section class="card span-all secondary-line" aria-label="Other readings"><dl id="disk-secondary"></dl></section>
+
+      <section class="card span-all held-card" aria-labelledby="busy-title">
+        <div class="head-wrap">
+          <h2 id="busy-title">Busy</h2>
+          <span class="sub">Last 2 minutes, one mark per second</span>
+          <span class="held-at" id="busy-at"></span>
+        </div>
+        <div class="held-strip" id="busy-strip" role="img"></div>
+        <div class="held-axis" aria-hidden="true"><span>2 min ago</span><span>1 min ago</span><span>now</span></div>
+        <div class="held-legend paging-legend" aria-hidden="true">
+          <span><i class="swatch"></i>Idle or light</span>
+          <span><i class="swatch busy"></i>Busy (over 90 % active)</span>
+          <span><i class="swatch hw"></i><span id="slow-limit">Slow (response over 20 ms)</span></span>
+        </div>
+      </section>
+
+      <section class="card span-all drives-card" aria-labelledby="drives-title">
+        <div class="head-wrap">
+          <h2 id="drives-title">Drives</h2>
+          <span class="sub">Each drive with its volumes. Bars are drawn to scale: the longest is the largest drive.</span>
+          <div class="controls"><span class="segmented" role="radiogroup" aria-label="Show drives" id="drive-chips"></span></div>
+        </div>
+        <div class="table-scroll">
+          <table class="table prog-table drive-table" id="drive-table">
+            <thead><tr>
+              <th aria-sort="ascending"><button type="button" data-key="name" data-first="asc">Drive<span aria-hidden="true">↑</span></button></th>
+              <th class="opt" aria-sort="none"><button type="button" data-key="type" data-first="asc">Type<span aria-hidden="true"></span></button></th>
+              <th aria-sort="none"><button type="button" data-key="health" data-first="asc">Health<span aria-hidden="true"></span></button></th>
+              <th aria-sort="none"><button type="button" data-key="used" data-first="desc">Space<span aria-hidden="true"></span></button></th>
+              <th class="num opt" aria-sort="none"><button type="button" data-key="size" data-first="desc">Size (GB)<span aria-hidden="true"></span></button></th>
+              <th class="num" aria-sort="none"><button type="button" data-key="free" data-first="asc">Free (GB)<span aria-hidden="true"></span></button></th>
+              <th class="num opt" aria-sort="none"><button type="button" data-key="active" data-first="desc">Active (%)<span aria-hidden="true"></span></button></th>
+              <th class="num opt" aria-sort="none"><button type="button" data-key="read" data-first="desc">Read (MB/s)<span aria-hidden="true"></span></button></th>
+              <th class="num opt" aria-sort="none"><button type="button" data-key="write" data-first="desc">Write (MB/s)<span aria-hidden="true"></span></button></th>
+            </tr></thead>
+            <tbody id="drive-rows"></tbody>
+          </table>
+        </div>
+        <p class="hint">Free space is per drive; each volume's own is in its line. Disk rates are always in MB/s.</p>
+      </section>
+
+      <section class="card span-all programs-card" aria-labelledby="disk-programs-title">
+        <div class="head-wrap"><h2 id="disk-programs-title">Programs</h2><span class="sub">What reads and writes the most, all drives together</span></div>
+        <table class="table prog-table" id="disk-prog-table">
+          <thead><tr>
+            <th aria-sort="none"><button type="button" data-key="name" data-first="asc">Program<span aria-hidden="true"></span></button></th>
+            <th class="num" aria-sort="none"><button type="button" data-key="read" data-first="desc">Read (MB/s)<span aria-hidden="true"></span></button></th>
+            <th class="num" aria-sort="none"><button type="button" data-key="write" data-first="desc">Write (MB/s)<span aria-hidden="true"></span></button></th>
+            <th aria-sort="descending"><button type="button" data-key="total" data-first="desc">Read + write<span aria-hidden="true">↓</span></button></th>
+          </tr></thead>
+          <tbody id="disk-prog-rows"></tbody>
+        </table>
+        <p class="hint" id="disk-prog-empty" hidden></p>
+        <p class="hint">Read solid, write lighter. Windows counts what each program reads and writes on all drives together, not per drive.</p>
+      </section>
+
+      <section class="card span-all specs-line" aria-labelledby="disk-specs-title">
+        <h2 id="disk-specs-title">Specifications</h2>
+        <dl id="disk-specs"></dl>
+      </section>
+    </section>
+
+    <section class="page detail" id="page-network" aria-label="Network" hidden>
+      <section class="card span-all status-card" id="net-status-card">
+        <div class="card-head net-head">
+          <h2>Network</h2><span class="sub" id="net-head-sub"></span>
+          <span class="segmented" role="radiogroup" aria-label="Adapter" id="net-picks"></span>
+        </div>
+        <div class="status normal" id="net-status">
+          <span class="status-icon" aria-hidden="true"></span>
+          <b id="net-verdict">–</b>
+          <span class="why" id="net-why"></span>
+        </div>
+      </section>
+
+      <div class="kpis span-all" id="net-kpis"></div>
+
+      <section class="card span-all path-card" aria-labelledby="path-title">
+        <div class="head-wrap">
+          <h2 id="path-title">Connection</h2>
+          <span class="sub">From this PC to the router. Click an address to copy it.</span>
+          <span class="held-at" id="path-copied" aria-live="polite"></span>
+        </div>
+        <div class="path" id="net-path"></div>
+      </section>
+
+      <section class="card span-all held-card" aria-labelledby="errors-title">
+        <div class="head-wrap">
+          <h2 id="errors-title">Errors and drops</h2>
+          <span class="sub">Last 2 minutes, one mark per second</span>
+          <span class="held-at" id="errors-at"></span>
+        </div>
+        <div class="held-strip" id="errors-strip" role="img"></div>
+        <div class="held-axis" aria-hidden="true"><span>2 min ago</span><span>1 min ago</span><span>now</span></div>
+        <p class="hint">Orange marks a second with errors or dropped packets. A busy link is not a fault, so traffic is not marked here.</p>
+      </section>
+
+      <section class="card span-all programs-card" aria-labelledby="net-programs-title">
+        <div class="head-wrap">
+          <h2 id="net-programs-title">Programs</h2>
+          <span class="sub" id="net-prog-hint"></span>
+          <div class="controls">
+            <input type="search" class="search" id="net-prog-filter" placeholder="Filter programs" aria-label="Filter programs by name" autocomplete="off" spellcheck="false">
+          </div>
+        </div>
+        <table class="table prog-table" id="net-prog-table">
+          <thead><tr>
+            <th aria-sort="none"><button type="button" data-key="name" data-first="asc">Program<span aria-hidden="true"></span></button></th>
+            <th class="num" aria-sort="none"><button type="button" data-key="count" data-first="desc">Instances<span aria-hidden="true"></span></button></th>
+            <th aria-sort="descending"><button type="button" data-key="conns" data-first="desc">Connections<span aria-hidden="true">↓</span></button></th>
+          </tr></thead>
+          <tbody id="net-prog-rows"></tbody>
+        </table>
+        <p class="hint" id="net-prog-empty" hidden></p>
+        <p class="hint">Connections: the open connections each program holds to other machines, a count, not bandwidth. Windows does not tell how many bytes each program sends.</p>
+      </section>
+
+      <section class="card span-all specs-line" aria-labelledby="net-specs-title">
+        <h2 id="net-specs-title">Specifications</h2>
+        <dl id="net-specs"></dl>
+      </section>
+    </section>
 
     <!-- Settings -->
     <section class="page settings" id="page-settings" aria-label="Settings" hidden>

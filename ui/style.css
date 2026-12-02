@@ -514,6 +514,93 @@ main { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .specs-line dt { color: var(--ink-3); }
 .specs-line dd { margin: 0; font-variant-numeric: tabular-nums; }
 
+/* Shared by the Disks and Network pages: readings without a bar, the second series of a
+   pair (write, upload) in the lighter blue, and a busy second in the strip. */
+.gauge[hidden], .gauge-scale[hidden], .spark[hidden] { display: none; }
+.gauge .fill.light { --c: color-mix(in srgb, var(--accent) 55%, transparent); }
+.held-strip i.busy, .held-legend .swatch.busy { background: var(--accent); }
+.pick-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.pick-line .segmented span { padding: 4px 12px; font-size: 12px; }
+
+/* Disks page. Drives: one row per physical drive; a click follows it in the readings. */
+.table-scroll { overflow-x: auto; }
+.drive-table tbody tr { cursor: pointer; }
+.drive-table tbody tr.on td { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.drive-table td { padding-top: 7px; padding-bottom: 7px; }
+.drive-table td.name small { display: block; overflow: hidden; text-overflow: ellipsis; color: var(--ink-3); font-size: 11px; }
+.row-pick {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink-1);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.row-pick:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.health { --c: var(--accent); }
+.health.unknown { --c: var(--ink-3); }
+.health::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--c); }
+/* Space: the bar's length is the drive's size against the largest drive (drawn to scale). */
+.drive-table td.space { width: 22%; min-width: 160px; }
+.cap { display: flex; gap: 2px; height: 10px; }
+.cap i { min-width: 2px; flex-basis: 0; border-radius: 3px; background: var(--accent); }
+.cap i.warning { background: var(--warning); }
+.cap i.serious { background: var(--serious); }
+.cap i.free { background: color-mix(in srgb, var(--ink-2) 22%, transparent); }
+.free-cell.warning::before, .free-cell.serious::before {
+  content: "";
+  display: inline-block;
+  width: 9px;
+  height: 8px;
+  margin-right: 6px;
+  background: var(--c);
+  clip-path: polygon(50% 0, 100% 100%, 0 100%);
+}
+/* A narrow window keeps the drive, its health and its space; the readings above give the rest. */
+@container (max-width: 900px) {
+  .drive-table .opt { display: none; }
+  .drive-table td.space { min-width: 70px; }
+}
+.rw-bar { display: flex; gap: 2px; height: 6px; min-width: 120px; }
+.rw-bar i { height: 100%; border-radius: 3px; background: var(--accent); }
+.rw-bar i.light { background: color-mix(in srgb, var(--accent) 50%, transparent); }
+@container (max-width: 420px) { .rw-bar { min-width: 48px; } }
+
+/* Network page. The adapter picker sits in the status card's head. */
+.net-head { flex-wrap: wrap; align-items: center; }
+.net-head .segmented { margin-left: auto; }
+.net-head .segmented span { padding: 4px 12px; font-size: 12px; }
+/* Connection: this PC, the adapter, the gateway and the DNS servers, left to right; stacked
+   top to bottom in a narrow window. */
+.path { display: flex; align-items: stretch; }
+.path .step { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 3px; padding: 10px 12px; border-radius: 10px; background: var(--surface-2); }
+.path .step.warn { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warning) 45%, transparent); }
+.path .kind { color: var(--ink-3); font-size: 11px; }
+.path .step b { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.path .addrs { display: flex; flex-wrap: wrap; gap: 4px; }
+.path .addr { padding: 2px 8px; border: 0; border-radius: 6px; background: var(--chip); color: var(--ink-1); font: inherit; font-size: 12px; font-variant-numeric: tabular-nums; cursor: copy; }
+.path .addr:hover { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.path .addr:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.path .note { color: var(--ink-2); font-size: 11px; }
+.path .none { color: var(--ink-3); }
+.path .link { flex: 0 0 110px; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 4px; padding: 0 6px; }
+.path .link span { color: var(--accent); font-size: 11px; font-weight: 600; text-align: center; }
+.path .link i { align-self: stretch; height: 2px; border-radius: 1px; background: var(--accent); }
+.path .link.warn span { color: var(--warning); }
+.path .link.warn i { background: var(--warning); }
+@container (max-width: 760px) {
+  .path { flex-direction: column; }
+  .path .link { flex: 0 0 auto; flex-direction: row; justify-content: flex-start; gap: 10px; padding: 2px 0 2px 18px; min-height: 20px; }
+  .path .link i { order: -1; align-self: stretch; width: 2px; height: auto; }
+}
+
 /* Settings */
 .settings { display: flex; flex-direction: column; gap: 12px; padding: 0 16px 16px; width: 100%; max-width: 720px; margin-inline: auto; }
 .row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-top: 12px; border-top: 1px solid var(--border); }
