@@ -479,15 +479,13 @@
           <h2 id="wp-mine-title">Your widgets</h2>
           <span class="sub">As they sit on your desktop · drag one to move it · point at one to change it</span>
           <div class="wp-presets">
-            <span class="sub">Start from</span>
-            <button type="button" class="action" data-preset="minimal">Minimal</button>
-            <button type="button" class="action" data-preset="gaming">Gaming</button>
-            <button type="button" class="action" data-preset="everything">Everything</button>
-            <button type="button" class="action" id="wp-undo" hidden>Undo</button>
+            <span class="wp-undo" id="wp-undo-note" aria-live="polite" hidden><span id="wp-undo-text"></span>
+              <button type="button" class="action" id="wp-undo">Undo</button></span>
+            <button type="button" class="action" id="wp-presets" aria-haspopup="dialog">Choose a preset</button>
             <button type="button" class="wp-add" id="wp-add" aria-haspopup="dialog">Add a widget</button>
           </div>
         </div>
-        <p class="hint" id="wp-empty" hidden>No widgets yet. Start from a preset, or add one.</p>
+        <p class="hint" id="wp-empty" hidden>No widgets yet. Choose a preset, or add one.</p>
         <div class="wp-editor" id="wp-editor"><div class="wd-block" id="wp-editor-block"></div></div>
       </section>
 
@@ -530,6 +528,24 @@
           <button type="button" class="ov-close" id="wp-gallery-close" aria-label="Close">×</button></div>
         <div class="ov-tabs" id="wp-tabs" role="tablist" aria-label="Component"></div>
         <div class="wp-gallery" id="wp-gallery"></div>
+      </div>
+    </dialog>
+
+    <!-- Presets: the list on the left stays put; the chosen one shows live on the right. -->
+    <dialog class="wp-dialog wp-preset-dialog" id="wp-preset-dialog" aria-labelledby="wp-preset-title">
+      <div class="wp-dialog-body">
+        <div class="head-wrap"><h2 id="wp-preset-title">Choose a preset</h2>
+          <span class="sub">It replaces your widgets and how they are arranged. Where they sit on the screen stays.</span>
+          <button type="button" class="ov-close" id="wp-preset-close" aria-label="Close">×</button></div>
+        <div class="wp-preset-body">
+          <div class="wp-preset-list" id="wp-preset-list" role="group" aria-label="Presets"></div>
+          <div class="wp-preset-view">
+            <div class="wp-preset-head"><b id="wp-preset-name"></b><span class="sub" id="wp-preset-meta"></span>
+              <button type="button" class="wp-add" id="wp-preset-apply">Apply</button></div>
+            <p class="hint" id="wp-preset-about"></p>
+            <div class="wp-preset-stage" id="wp-preset-stage"><div class="wd-block" id="wp-preset-block"></div></div>
+          </div>
+        </div>
       </div>
     </dialog>
 

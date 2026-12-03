@@ -2092,11 +2092,35 @@ const GALLERY = {
   network: [['card', 'network', 'm'], ['card', 'network', 'l'], ['reading', 'net-down', 's'], ['reading', 'net-up', 'm']],
   several: [['health', '', 'w'], ['gaming', '', 'w']],
 };
-const PRESETS = {
-  minimal: [['health', '', 'w']],
-  gaming: [['gaming', '', 'w'], ['card', 'gpu', 'l'], ['card', 'cpu', 'l']],
-  everything: [['health', '', 'w'], ['card', 'cpu', 'm'], ['card', 'gpu', 'm'], ['card', 'memory', 'm'], ['card', 'disks', 'm'], ['card', 'network', 'm']],
-};
+// Presets: ready-made sets, each with the arrangement it is drawn for.
+const PRESETS = [
+  { name: 'At a glance', layout: 'columns', count: 2, widgets: [['health', '', 'w']],
+    about: 'One line for the whole PC: each component’s lead figure and its last minute, and which one needs a look.' },
+  { name: 'Every component', layout: 'columns', count: 2,
+    widgets: [['health', '', 'w'], ['card', 'cpu', 'm'], ['card', 'gpu', 'm'], ['card', 'memory', 'm'], ['card', 'disks', 'm'], ['card', 'network', 'm']],
+    about: 'A card with the two lead figures of each component, under the PC’s health line.' },
+  { name: 'Every kind of widget', layout: 'columns', count: 3,
+    widgets: [['health', '', 'w'], ['card', 'cpu', 'l'], ['card', 'gpu', 'l'], ['card', 'memory', 'l'], ['card', 'disks', 'l'], ['card', 'network', 'l'],
+      ['cores', '', 'l'], ['drives', '', 'l'], ['gaming', '', 'w']],
+    about: 'One of each kind in its largest size: the PC’s health, a large card per component with its verdict and history, the cores, the drives and gaming.' },
+  { name: 'Gaming', layout: 'columns', count: 2,
+    widgets: [['gaming', '', 'w'], ['card', 'gpu', 'l'], ['card', 'cpu', 'l'], ['reading', 'gpu-vram', 's'], ['reading', 'gpu-power', 's'],
+      ['reading', 'mem-used', 's'], ['reading', 'net-down', 's']],
+    about: 'What limits the frame rate, the graphics card and the processor in detail, and the readings that count in a game: video memory, card power, memory and download.' },
+  { name: 'Temperatures and power', layout: 'columns', count: 2,
+    widgets: [['reading', 'cpu-temp', 'm'], ['reading', 'gpu-temp', 'm'], ['reading', 'cpu-power', 'm'], ['reading', 'gpu-power', 'm'], ['cores', '', 'l']],
+    about: 'How hot and how power-hungry the processor and the graphics card run, and which cores work hardest.' },
+  { name: 'Network and drives', layout: 'columns', count: 2,
+    widgets: [['card', 'network', 'l'], ['drives', '', 'l'], ['reading', 'disk-read', 'm'], ['reading', 'disk-write', 'm']],
+    about: 'Downloads and uploads, how fast the drives read and write, and how much room is left on them.' },
+  { name: 'Sidebar', layout: 'columns', count: 1,
+    widgets: [['card', 'cpu', 'm'], ['card', 'gpu', 'm'], ['card', 'memory', 'm'], ['card', 'network', 'm'], ['drives', '', 'm']],
+    about: 'A narrow column of cards, for the side of a wide screen.' },
+  { name: 'Strip', layout: 'rows', count: 1,
+    widgets: [['reading', 'cpu-load', 's'], ['reading', 'cpu-temp', 's'], ['reading', 'gpu-load', 's'], ['reading', 'gpu-temp', 's'],
+      ['reading', 'mem-used', 's'], ['reading', 'net-down', 's'], ['reading', 'disk-active', 's']],
+    about: 'One low row of small readings, to run along the top or the bottom of the screen.' },
+];
 const widgetOf = ([kind, of, size]) => ({ kind, of, size });
 const sameWidget = (a, b) => a.kind === b.kind && a.of === b.of && a.size === b.size;
 const units = n => n * UNIT + Math.max(0, n - 1) * GAP;
@@ -2370,8 +2394,8 @@ function makeWidget(w) {
 }
 
 // Lays the widgets out in `block` and returns them, the block's size and each widget's box, in px.
-function layBlock(block, list) {
-  const pack = packWidgets(list, settings.layout, settings.count, settings.align);
+function layBlock(block, list, arrange = settings) {
+  const pack = packWidgets(list, arrange.layout, arrange.count, settings.align);
   const step = UNIT + GAP;
   const items = list.map((w, i) => {
     const node = makeWidget(w), b = pack.boxes[i];
@@ -2420,7 +2444,7 @@ function renderDesktop(s) {
 // scale, the widget to focus after a rebuild, the widget whose menu is open, the Add dialog's
 // tab and last addition, and every widget drawn on the page, all filled each second.
 const wpView = { undo: null, screens: [], key: null, editor: [], boxes: [], blockSize: [0, 0], scale: 1, focus: null, menu: null, dragging: false, unlocked: false,
-  comp: 'cpu', added: '', galleryKey: null, items: [], gallery: [], readings: [] };
+  comp: 'cpu', added: '', galleryKey: null, items: [], gallery: [], readings: [], presetAt: 0, presetKey: null, preset: [] };
 const capital = t => t.replace(/^./, c => c.toUpperCase());
 
 function renderWidgets(s) {
@@ -2428,7 +2452,8 @@ function renderWidgets(s) {
   wpView.readings = ctx.readings;
   buildWidgetsPage(ctx);
   buildGallery(ctx);
-  for (const node of [...wpView.items, ...wpView.gallery]) node.update(ctx);
+  buildPresets();
+  for (const node of [...wpView.items, ...wpView.gallery, ...wpView.preset]) node.update(ctx);
   placePreview();
 }
 
@@ -2450,7 +2475,9 @@ function buildWidgetsPage(ctx) {
   fitEditor(laid.size);
   $('wp-empty').hidden = list.length > 0;
   $('wp-editor').hidden = !list.length;
-  $('wp-undo').hidden = !wpView.undo;
+  // After a preset: what it replaced can come back, until the next change.
+  $('wp-undo-note').hidden = !wpView.undo;
+  text('wp-undo-text', wpView.undo ? `${wpView.undo.name} preset applied.` : '');
 
   // The preview of the screen, dimmed while the widgets are hidden.
   const preview = layBlock($('wp-block'), list);
@@ -2463,7 +2490,7 @@ function buildWidgetsPage(ctx) {
   const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
   const where = `${settings.free_spot ? 'Placed freely' : ROWS[settings.row] + ' ' + COLS[settings.col]}, `
     + plural(settings.count, settings.layout === 'rows' ? 'row' : 'column');
-  const [tone, verdict, why] = !n ? ['normal', 'No widgets yet', 'Start from a preset, or add one.']
+  const [tone, verdict, why] = !n ? ['normal', 'No widgets yet', 'Choose a preset, or add one.']
     : !settings.show_widgets ? ['power', 'Hidden from the desktop', `Your ${n === 1 ? 'widget is' : n + ' widgets are'} kept. Switch them back on to show them.`]
       : w > screen.width - 32 || h > screen.height - 32 ? ['full', `Too big for ${name}`,
         `The block is ${w} × ${h} px and the screen ${Math.round(screen.width)} × ${Math.round(screen.height)}: part of it is off the screen. Try another width, or remove some.`]
@@ -2712,9 +2739,54 @@ function buildGallery(ctx) {
   wpView.gallery = nodes;
 }
 
-// Leaving the page closes the dialog and the menu.
+// The presets dialog: the list, and the chosen preset drawn live as it would be laid out, scaled
+// to fit. Apply replaces the widgets and their arrangement, and keeps the old ones for Undo.
+function buildPresets() {
+  if (!$('wp-preset-dialog').open) {
+    wpView.preset = [];
+    wpView.presetKey = null;
+    return;
+  }
+  const chosen = PRESETS[wpView.presetAt], widgets = chosen.widgets.map(widgetOf);
+  const key = JSON.stringify([wpView.presetAt, settings.widgets, settings.layout, settings.count, settings.align]);
+  if (key === wpView.presetKey) return;
+  wpView.presetKey = key;
+  const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+  const meta = p => `${plural(p.widgets.length, 'widget')} · ${plural(p.count, p.layout === 'rows' ? 'row' : 'column')}`;
+  $('wp-preset-list').replaceChildren(...PRESETS.map((p, i) => {
+    const b = el('button', 'wp-preset');
+    b.type = 'button';
+    b.setAttribute('aria-pressed', i === wpView.presetAt);
+    b.append(el('b', null, p.name), el('span', null, p.about), el('small', null, meta(p)));
+    b.addEventListener('click', () => { wpView.presetAt = i; rerender(); });
+    return b;
+  }));
+  text('wp-preset-name', chosen.name);
+  text('wp-preset-meta', meta(chosen));
+  text('wp-preset-about', chosen.about);
+  const current = settings.layout === chosen.layout && settings.count === chosen.count && widgets.length === settings.widgets.length
+    && widgets.every((w, i) => sameWidget(w, settings.widgets[i]));
+  $('wp-preset-apply').disabled = current;
+  $('wp-preset-apply').textContent = current ? 'Your current widgets' : settings.widgets.length ? `Apply, replacing your ${plural(settings.widgets.length, 'widget')}` : 'Apply';
+  const stage = $('wp-preset-stage'), block = $('wp-preset-block');
+  const laid = layBlock(block, widgets, chosen);
+  const [w, h] = laid.size, k = Math.min(1, stage.clientWidth / Math.max(1, w), stage.clientHeight / Math.max(1, h)) || 1;
+  block.style.transform = k < 1 ? `scale(${k})` : '';
+  wpView.preset = laid.items;
+}
+
+function applyPreset() {
+  const p = PRESETS[wpView.presetAt];
+  const undo = { name: p.name, widgets: settings.widgets, layout: settings.layout, count: settings.count };
+  Object.assign(settings, { show_widgets: true, layout: p.layout, count: p.count });
+  $('wp-preset-dialog').close();
+  setWidgets(p.widgets.map(widgetOf), undo);
+}
+
+// Leaving the page closes the dialogs and the menu.
 function closeWidgetOverlays() {
   if ($('wp-add-dialog').open) $('wp-add-dialog').close();
+  if ($('wp-preset-dialog').open) $('wp-preset-dialog').close();
   if ($('wp-menu').matches(':popover-open')) $('wp-menu').hidePopover();
 }
 
@@ -2765,11 +2837,18 @@ $('desk-done').addEventListener('click', () => invoke('lock_widgets').catch(e =>
 // The page follows the slider at once; the desktop when it is let go.
 $('wp-opacity').addEventListener('input', e => showOpacity(e.target.value));
 $('wp-opacity').addEventListener('change', e => { settings.opacity = Number(e.target.value); save(); });
-document.querySelectorAll('[data-preset]').forEach(b => b.addEventListener('click', () => {
-  settings.show_widgets = true;
-  setWidgets(PRESETS[b.dataset.preset].map(widgetOf), settings.widgets);
-}));
-$('wp-undo').addEventListener('click', () => setWidgets(wpView.undo));
+$('wp-presets').addEventListener('click', () => {
+  $('wp-preset-dialog').showModal();
+  rerender();
+});
+$('wp-preset-close').addEventListener('click', () => $('wp-preset-dialog').close());
+$('wp-preset-dialog').addEventListener('click', e => { if (e.target === e.currentTarget) e.currentTarget.close(); });
+$('wp-preset-apply').addEventListener('click', applyPreset);
+$('wp-undo').addEventListener('click', () => {
+  const { widgets, layout, count } = wpView.undo;
+  Object.assign(settings, { layout, count });
+  setWidgets(widgets);
+});
 $('wp-add').addEventListener('click', () => {
   wpView.added = '';
   $('wp-add-dialog').showModal();
@@ -2973,7 +3052,7 @@ async function boot() {
     text('source', 'Demo data');
     const demo = demoSource();
     setup(demo.info);
-    settings.widgets = PRESETS.everything.map(widgetOf);
+    settings.widgets = PRESETS[1].widgets.map(widgetOf);
     applySettings(settings);
     for (let i = 0; i < HISTORY; i++) { last = demo.next(); recordAll(last); }
     render(last);
