@@ -34,8 +34,6 @@ const WIDGETS_WINDOW: &str = "widgets";
 /// Widget kinds and the sizes each comes in (ui/app.js WIDGET_KINDS).
 const WIDGET_KINDS: [(&str, &[&str]); 6] =
     [("card", &["m", "l"]), ("reading", &["s", "m"]), ("health", &["w"]), ("cores", &["l"]), ("drives", &["m", "l"]), ("gaming", &["w"])];
-/// No limit for the user: only a guard against a damaged settings file, far past what a screen holds.
-const MAX_WIDGETS: usize = 500;
 /// Logical pixels kept between the block and the screen edges.
 const SCREEN_MARGIN: f64 = 16.0;
 const THEMES: [&str; 3] = ["system", "light", "dark"];
@@ -55,6 +53,15 @@ struct Widget {
 impl Widget {
     fn new(kind: &str, of: &str, size: &str) -> Self {
         Self { kind: kind.into(), of: of.into(), size: size.into() }
+    }
+
+    /// Every distinct widget once, the most a cleaned list holds: each kind's sizes, times the
+    /// components of a card or the readings of a reading.
+    fn variants() -> usize {
+        WIDGET_KINDS
+            .iter()
+            .map(|(kind, sizes)| sizes.len() * if *kind == "card" { COMPONENTS.len() } else if *kind == "reading" { READINGS.len() } else { 1 })
+            .sum()
     }
 
     fn is_known(&self) -> bool {
@@ -147,8 +154,12 @@ impl Settings {
         self.row = self.row.min(4);
         self.col = self.col.min(4);
         self.opacity = self.opacity.clamp(40, 100);
-        self.widgets.retain(Widget::is_known);
-        self.widgets.truncate(MAX_WIDGETS);
+        // Known widgets only, each once (one of every widget is allowed), in the user's order.
+        let mut seen = Vec::new();
+        self.widgets.retain(|w| w.is_known() && !seen.contains(w) && {
+            seen.push(w.clone());
+            true
+        });
         // Known readings only, each once, in the user's order.
         let mut seen = Vec::new();
         self.readings.retain(|id| READINGS.contains(&id.as_str()) && !seen.contains(id) && {
@@ -303,7 +314,7 @@ fn place_widgets(app: AppHandle, window: WebviewWindow, shared: State<Shared>, w
     let fits = |v: f64, max: f64| v.is_finite() && (0.0..=max).contains(&v);
     let ok = fits(width, 20_000.0)
         && fits(height, 20_000.0)
-        && boxes.len() <= MAX_WIDGETS
+        && boxes.len() <= Widget::variants()
         && boxes.iter().all(|&[x, y, w, h]| fits(x, width) && fits(y, height) && fits(w, width - x) && fits(h, height - y));
     if !ok {
         return Err("widget block out of range".into());
@@ -705,7 +716,23 @@ mod tests {
         assert_eq!(s.widgets, [Widget::new("card", "gpu", "l"), Widget::new("reading", "net-up", "s"), Widget::new("health", "", "w"), Widget::new("drives", "", "l")]);
         assert_eq!(s.opacity, 40);
         let many = format!(r#"{{"widgets":[{}]}}"#, vec![r#"{"kind":"reading","of":"cpu-load","size":"s"}"#; 600].join(","));
-        assert_eq!(serde_json::from_str::<Settings>(&many).unwrap().clean().widgets.len(), MAX_WIDGETS);
+        assert_eq!(serde_json::from_str::<Settings>(&many).unwrap().clean().widgets.len(), 1, "the same widget only once");
+        // One of every widget is allowed: all 49 stay.
+        let every: Vec<Widget> = WIDGET_KINDS
+            .iter()
+            .flat_map(|(kind, sizes)| {
+                let of: Vec<&str> = match *kind {
+                    "card" => COMPONENTS.to_vec(),
+                    "reading" => READINGS.to_vec(),
+                    _ => vec![""],
+                };
+                sizes.iter().flat_map(move |size| of.clone().into_iter().map(move |of| Widget::new(kind, of, size)))
+            })
+            .collect();
+        assert_eq!(every.len(), Widget::variants());
+        assert_eq!(Widget::variants(), 49);
+        let all = Settings { widgets: every.clone(), ..Settings::default() }.clean();
+        assert_eq!(all.widgets, every);
     }
 
     #[test]

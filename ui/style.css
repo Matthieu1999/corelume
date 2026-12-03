@@ -713,6 +713,7 @@ button.action:focus-visible { outline: 2px solid var(--accent); outline-offset: 
 .segmented input { position: absolute; opacity: 0; pointer-events: none; }
 .segmented span { display: block; padding: 4px 12px; border-radius: 6px; color: var(--ink-2); cursor: pointer; }
 .segmented input:checked + span { background: var(--seg-on); color: var(--ink-1); box-shadow: 0 1px 2px var(--shadow); }
+.segmented input:disabled + span { opacity: 0.4; cursor: default; }
 
 /* Widget position: the main screen as a 5 × 5 grid of choices. */
 .screen-grid {

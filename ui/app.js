@@ -2622,8 +2622,11 @@ function openWidgetMenu(i) {
   text('wp-menu-title', capital(widgetName(w, wpView.readings)));
   text('wp-menu-hint', kind.hint);
   $('wp-size-row').hidden = kind.sizes.length < 2;
+  // Each widget once: a size or a choice that would copy another widget is shown, greyed out.
+  const taken = (of, size) => settings.widgets.some((x, k) => k !== i && sameWidget(x, { kind: w.kind, of, size }));
   $('wp-size').replaceChildren(...kind.sizes.map(size => {
-    const label = el('label'), input = Object.assign(el('input'), { type: 'radio', name: 'wp-size', value: size, checked: size === w.size });
+    const label = el('label'), input = Object.assign(el('input'), { type: 'radio', name: 'wp-size', value: size, checked: size === w.size, disabled: taken(w.of, size) });
+    if (input.disabled) label.title = 'Already in your widgets';
     input.addEventListener('change', () => setWidgets(settings.widgets.map((x, k) => (k === i ? { ...x, size } : x))));
     label.append(input, el('span', null, SIZE_NAMES[size]));
     return label;
@@ -2631,11 +2634,12 @@ function openWidgetMenu(i) {
   const box = $('wp-of');
   $('wp-of-row').hidden = !['card', 'reading'].includes(w.kind);
   if (w.kind === 'card') {
-    box.replaceChildren(...COMPONENTS.map(([id, name]) => Object.assign(el('option', null, name), { value: id })));
+    box.replaceChildren(...COMPONENTS.map(([id, name]) => Object.assign(el('option', null, name + (taken(id, w.size) ? ' (added)' : '')), { value: id, disabled: taken(id, w.size) })));
   } else if (w.kind === 'reading') {
     box.replaceChildren(...COMPONENTS.map(([id, name]) => {
       const group = Object.assign(el('optgroup'), { label: name });
-      group.append(...wpView.readings.filter(r => r.comp === id).map(r => Object.assign(el('option', null, r.fig.label), { value: r.id })));
+      group.append(...wpView.readings.filter(r => r.comp === id)
+        .map(r => Object.assign(el('option', null, r.fig.label + (taken(r.id, w.size) ? ' (added)' : '')), { value: r.id, disabled: taken(r.id, w.size) })));
       return group;
     }));
   }
@@ -2655,7 +2659,7 @@ function buildGallery(ctx) {
     wpView.galleryKey = null;
     return;
   }
-  const n = settings.widgets.length, key = [wpView.comp, wpView.added, n].join('|');
+  const n = settings.widgets.length, key = JSON.stringify([wpView.comp, wpView.added, settings.widgets]);
   if (key === wpView.galleryKey) return;
   wpView.galleryKey = key;
   $('wp-tabs').replaceChildren(...[...COMPONENTS, ['several', 'Several']].map(([id, name]) => {
@@ -2667,13 +2671,15 @@ function buildGallery(ctx) {
     return b;
   }));
   text('wp-gallery-sub', wpView.added ? `Added at the end: ${wpView.added}. You have ${n === 1 ? '1 widget' : n + ' widgets'}.`
-    : 'At their real size, with live readings. Add as many as you like.');
+    : 'At their real size, with live readings. Each one can be added once.');
   const nodes = [];
   $('wp-gallery').replaceChildren(...GALLERY[wpView.comp].map(widgetOf).map(w => {
-    const item = el('div', 'wp-item'), node = makeWidget(w), cap = el('div', 'wp-item-cap'), add = el('button', 'action', 'Add');
+    const added = settings.widgets.some(x => sameWidget(x, w));
+    const item = el('div', 'wp-item'), node = makeWidget(w), cap = el('div', 'wp-item-cap'), add = el('button', 'action', added ? 'Added' : 'Add');
     const name = `${SIZE_NAMES[w.size].toLowerCase()} ${widgetName(w, ctx.readings)}`;
     add.type = 'button';
-    add.setAttribute('aria-label', `Add the ${name}`);
+    add.disabled = added;
+    add.setAttribute('aria-label', added ? `The ${name} is already in your widgets` : `Add the ${name}`);
     add.addEventListener('click', () => {
       wpView.added = `the ${name}`;
       setWidgets([...settings.widgets, w]);
