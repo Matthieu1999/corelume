@@ -1989,7 +1989,8 @@ sortable($('ov-prog-table'), ovView.prog, () => renderOverviewPrograms());
 
 // ---------- settings ----------
 
-let settings = { unit: 'C', theme: 'system', widgets: [], show_widgets: true, opacity: 92, screen: '', row: 0, col: 4, layout: 'column', align: 'left',
+let settings = { unit: 'C', theme: 'system', widgets: [], show_widgets: true, opacity: 92, screen: '', row: 0, col: 4, free_spot: null,
+  layout: 'columns', count: 1, align: 'left',
   readings: ['cpu-power', 'gpu-vram', 'mem-paging', 'disk-read'] };
 
 // The 5 x 5 position picker, one radio per cell, named like a compass.
@@ -2000,7 +2001,8 @@ for (let r = 0; r < 5; r++) {
     const label = el('label');
     const input = Object.assign(el('input'), { type: 'radio', name: 'pos', value: `${r},${c}` });
     input.setAttribute('aria-label', `${ROWS[r]} ${COLS[c]}`);
-    input.addEventListener('change', () => { settings.row = r; settings.col = c; save(); });
+    // A spot of the grid also ends a free placement.
+    input.addEventListener('change', () => { Object.assign(settings, { row: r, col: c, free_spot: null }); save(); });
     label.title = `${ROWS[r]} ${COLS[c]}`;
     label.append(input, el('span'));
     $('pos-grid').append(label);
@@ -2015,10 +2017,20 @@ function applySettings(s) {
   for (const name of ['unit', 'theme', 'layout', 'align']) {
     document.querySelectorAll(`input[name="${name}"]`).forEach(r => { r.checked = r.value === s[name]; });
   }
-  // The last-row choice only means something when rows hold two or three widgets.
-  $('align-row').hidden = !['grid2', 'grid3'].includes(s.layout);
+  // Columns or rows, said in words that follow the choice.
+  const rows = s.layout === 'rows';
+  $('wp-count').value = s.count;
+  $('wp-count').setAttribute('aria-label', rows ? 'How many rows' : 'How many columns');
+  text('wp-arrange-hint', rows ? 'That many medium widgets high; the block grows sideways.' : 'That many medium widgets wide; the block grows down.');
+  // The short-row choice only means something with two rows or columns or more.
+  $('align-row').hidden = s.count < 2;
+  text('wp-align-name', rows ? 'Short last column' : 'Short last row');
+  text('wp-align-hint', rows ? 'Next to the top or the bottom rows.' : 'Under the left or the right columns.');
+  text('wp-align-start', rows ? 'Top' : 'Left');
+  text('wp-align-end', rows ? 'Bottom' : 'Right');
   $('set-screen').value = s.screen;
-  document.querySelectorAll('input[name="pos"]').forEach(r => { r.checked = r.value === `${s.row},${s.col}`; });
+  document.querySelectorAll('input[name="pos"]').forEach(r => { r.checked = !s.free_spot && r.value === `${s.row},${s.col}`; });
+  showPlacing();
   $('wp-show').checked = s.show_widgets;
   $('wp-opacity').value = s.opacity;
   showOpacity(s.opacity);
@@ -2069,8 +2081,6 @@ const WIDGET_KINDS = {
 };
 const SPANS = { s: [1, 1], m: [2, 1], l: [2, 2], w: [4, 1] };
 const SIZE_NAMES = { s: 'Small', m: 'Medium', l: 'Large', w: 'Wide' };
-const LAYOUT_UNITS = { column: 2, grid2: 4, grid3: 6 };
-const LAYOUT_NAMES = { column: 'one column', grid2: '2 columns', grid3: '3 columns', row: 'one row' };
 const BLURBS = { 'card-m': 'two figures', 'card-l': 'verdict and history', 'reading-s': 'one reading', 'reading-m': 'one reading and history',
   'health-w': 'every component', 'cores-l': 'every core', 'drives-m': 'the 2 fullest', 'drives-l': 'up to 5', 'gaming-w': 'card or processor' };
 // What the Add gallery offers under each tab, and the presets: [kind, of, size].
@@ -2105,11 +2115,17 @@ function widgetName(w, readings) {
 }
 
 // The block: widgets in their order, each at the first free spot (top to bottom, then left to
-// right) of a grid `cols` units wide, as CSS grid's dense packing does. With align 'right', a
-// short last row moves under the right columns. Boxes and sizes are in units.
-function packWidgets(list, layout, align) {
-  const spans = list.map(w => SPANS[w.size] || SPANS.m);
-  const cols = Math.max(...spans.map(([w]) => w), layout === 'row' ? sumOf(spans.map(([w]) => w)) : LAYOUT_UNITS[layout] || 2);
+// right) of a grid `count` medium widgets (2 units) wide, as CSS grid's dense packing does. With
+// align 'right', a short last row moves under the right columns. Rows are the same, turned on
+// their side: `count` units high, filled down then right, a short last column at the bottom.
+// Boxes and sizes are in units.
+function packWidgets(list, layout, count, align) {
+  const rowsFirst = layout === 'rows';
+  const spans = list.map(w => {
+    const [wide, high] = SPANS[w.size] || SPANS.m;
+    return rowsFirst ? [high, wide] : [wide, high];
+  });
+  const cols = Math.max(...spans.map(([w]) => w), rowsFirst ? count : 2 * count);
   const taken = [];
   const free = (x, y, w, h) => {
     for (let r = y; r < y + h; r++) for (let c = x; c < x + w; c++) if (taken[r]?.[c]) return false;
@@ -2125,16 +2141,18 @@ function packWidgets(list, layout, align) {
     }
   });
   const rows = Math.max(0, ...boxes.map(b => b.y + b.h));
-  const last = rows - 1;
+  // The last row: the widgets that start lowest, whatever their height.
+  const last = Math.max(0, ...boxes.map(b => b.y));
   const above = boxes.filter(b => b.y < last);
   if (align === 'right' && above.length) {
-    // Widgets that start on the last row slide right, past any taller one reaching down into it.
+    // They slide right, but not past a taller widget from above reaching down beside them.
     const width = Math.max(...above.map(b => b.x + b.w));
     const wall = Math.max(-1, ...above.filter(b => b.y + b.h > last).map(b => b.x + b.w - 1));
     const end = Math.max(0, ...boxes.filter(b => b.y + b.h > last).map(b => b.x + b.w));
     for (const b of boxes) if (b.y === last && b.x > wall) b.x += Math.max(0, width - end);
   }
-  return { boxes, width: Math.max(0, ...boxes.map(b => b.x + b.w)), rows };
+  const width = Math.max(0, ...boxes.map(b => b.x + b.w));
+  return rowsFirst ? { boxes: boxes.map(b => ({ x: b.y, y: b.x, w: b.h, h: b.w })), width: rows, height: width } : { boxes, width, height: rows };
 }
 
 // Same maths as block_spot in main.rs: the block lines up with its cell of a 5 x 5 grid.
@@ -2353,7 +2371,7 @@ function makeWidget(w) {
 
 // Lays the widgets out in `block` and returns them, the block's size and each widget's box, in px.
 function layBlock(block, list) {
-  const pack = packWidgets(list, settings.layout, settings.align);
+  const pack = packWidgets(list, settings.layout, settings.count, settings.align);
   const step = UNIT + GAP;
   const items = list.map((w, i) => {
     const node = makeWidget(w), b = pack.boxes[i];
@@ -2361,7 +2379,7 @@ function layBlock(block, list) {
     node.style.top = b.y * step + 'px';
     return node;
   });
-  const size = [units(pack.width), units(pack.rows)];
+  const size = [units(pack.width), units(pack.height)];
   block.style.width = size[0] + 'px';
   block.style.height = size[1] + 'px';
   block.replaceChildren(...items);
@@ -2375,7 +2393,7 @@ const desk = { key: null, items: [], size: [0, 0], boxes: [] };
 // Rebuilds the block when the widgets or their arrangement change, then asks Corelume to put
 // the window on its screen and spot, which may have changed on their own.
 function layDesktop() {
-  const key = JSON.stringify([settings.widgets, settings.layout, settings.align]);
+  const key = JSON.stringify([settings.widgets, settings.layout, settings.count, settings.align]);
   if (key !== desk.key) {
     desk.key = key;
     Object.assign(desk, layBlock($('desktop-block'), settings.widgets));
@@ -2401,7 +2419,7 @@ function renderDesktop(s) {
 // The page's state: the list a preset replaced, the screens, the editor's widgets and boxes and
 // scale, the widget to focus after a rebuild, the widget whose menu is open, the Add dialog's
 // tab and last addition, and every widget drawn on the page, all filled each second.
-const wpView = { undo: null, screens: [], key: null, editor: [], boxes: [], blockSize: [0, 0], scale: 1, focus: null, menu: null, dragging: false,
+const wpView = { undo: null, screens: [], key: null, editor: [], boxes: [], blockSize: [0, 0], scale: 1, focus: null, menu: null, dragging: false, unlocked: false,
   comp: 'cpu', added: '', galleryKey: null, items: [], gallery: [], readings: [] };
 const capital = t => t.replace(/^./, c => c.toUpperCase());
 
@@ -2419,7 +2437,7 @@ const currentScreen = () => wpView.screens.find(x => x.name === settings.screen)
 
 function buildWidgetsPage(ctx) {
   const list = settings.widgets;
-  const key = JSON.stringify([list, settings.layout, settings.align, settings.show_widgets, settings.screen, settings.row, settings.col,
+  const key = JSON.stringify([list, settings.layout, settings.count, settings.align, settings.show_widgets, settings.screen, settings.row, settings.col, settings.free_spot,
     !!wpView.undo, wpView.screens.length]);
   // Not under a drag: it would take the widget from under the pointer. The drop rebuilds.
   if (key === wpView.key || wpView.dragging) return;
@@ -2442,7 +2460,9 @@ function buildWidgetsPage(ctx) {
   // The status line: how many and where, why none shows, or that the block is too big.
   const n = list.length, screen = currentScreen(), name = screen.label.split(' · ')[0];
   const [w, h] = laid.size;
-  const where = `${ROWS[settings.row]} ${COLS[settings.col]}, ${LAYOUT_NAMES[settings.layout]}`;
+  const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+  const where = `${settings.free_spot ? 'Placed freely' : ROWS[settings.row] + ' ' + COLS[settings.col]}, `
+    + plural(settings.count, settings.layout === 'rows' ? 'row' : 'column');
   const [tone, verdict, why] = !n ? ['normal', 'No widgets yet', 'Start from a preset, or add one.']
     : !settings.show_widgets ? ['power', 'Hidden from the desktop', `Your ${n === 1 ? 'widget is' : n + ' widgets are'} kept. Switch them back on to show them.`]
       : w > screen.width - 32 || h > screen.height - 32 ? ['full', `Too big for ${name}`,
@@ -2541,7 +2561,7 @@ function dragWidget(e, node, i) {
   node.setPointerCapture(e.pointerId);
   wpView.dragging = true;
   const lay = () => {
-    const pack = packWidgets(order.map(n => list[n]), settings.layout, settings.align);
+    const pack = packWidgets(order.map(n => list[n]), settings.layout, settings.count, settings.align);
     boxes = [];
     order.forEach((n, p) => { const b = pack.boxes[p]; boxes[n] = [b.x * step, b.y * step, units(b.w), units(b.h)]; });
     order.forEach(n => {
@@ -2550,7 +2570,7 @@ function dragWidget(e, node, i) {
       wpView.editor[n].style.top = boxes[n][1] + 'px';
     });
     Object.assign(slot.style, { left: boxes[i][0] + 'px', top: boxes[i][1] + 'px', width: boxes[i][2] + 'px', height: boxes[i][3] + 'px' });
-    const size = [units(pack.width), units(pack.rows)];
+    const size = [units(pack.width), units(pack.height)];
     block.style.width = size[0] + 'px';
     block.style.height = size[1] + 'px';
     wpView.blockSize = size;
@@ -2574,7 +2594,7 @@ function dragWidget(e, node, i) {
     let best = order, nearest = Math.hypot(boxes[i][0] - x, boxes[i][1] - y) - step / 4;
     for (let p = 0; p <= rest.length; p++) {
       const trial = [...rest.slice(0, p), i, ...rest.slice(p)];
-      const b = packWidgets(trial.map(n => list[n]), settings.layout, settings.align).boxes[p];
+      const b = packWidgets(trial.map(n => list[n]), settings.layout, settings.count, settings.align).boxes[p];
       const d = Math.hypot(b.x * step - x, b.y * step - y);
       if (d < nearest) [best, nearest] = [trial, d];
     }
@@ -2704,8 +2724,29 @@ function placePreview() {
   if (!k) return;
   frame.style.height = Math.round(screen.height * k) + 'px';
   const [w, h] = wpView.blockSize;
-  $('wp-block').style.transform = `translate(${blockStart(settings.col, screen.width, w) * k}px, ${blockStart(settings.row, screen.height, h) * k}px) scale(${k})`;
+  // As widgets_spot in main.rs: a free spot kept whole on the screen, or the grid cell.
+  const [fx, fy] = settings.free_spot || [];
+  const x = settings.free_spot ? clamp(fx, 0, Math.max(0, screen.width - w)) : blockStart(settings.col, screen.width, w);
+  const y = settings.free_spot ? clamp(fy, 0, Math.max(0, screen.height - h)) : blockStart(settings.row, screen.height, h);
+  $('wp-block').style.transform = `translate(${x * k}px, ${y * k}px) scale(${k})`;
   text('wp-preview-sub', `${screen.label.split(' (')[0]}, to scale, without the taskbar.`);
+}
+
+// Moving on the desktop: the Position hint and button say where the block is and what to do.
+function showPlacing() {
+  const can = tauri && settings.show_widgets && settings.widgets.length > 0;
+  $('wp-move').textContent = wpView.unlocked ? 'Done' : 'Move on the desktop';
+  $('wp-move').disabled = !can && !wpView.unlocked;
+  $('wp-move').title = !tauri ? 'Only in the app' : can || wpView.unlocked ? '' : 'Show some widgets on the desktop first';
+  text('wp-pos-hint', wpView.unlocked ? 'Drag the block where you want it on the desktop, onto another screen too, then click Done.'
+    : settings.free_spot ? 'Placed freely on the desktop. Click a spot of the grid to go back to it.'
+      : 'The block lines up with the edges of this spot and grows toward the middle.');
+}
+
+function setUnlocked(on) {
+  wpView.unlocked = on;
+  document.documentElement.classList.toggle('unlocked', on);
+  showPlacing();
 }
 
 function showOpacity(v) {
@@ -2714,6 +2755,13 @@ function showOpacity(v) {
 }
 
 $('wp-show').addEventListener('change', e => { settings.show_widgets = e.target.checked; save(); });
+$('wp-count').addEventListener('change', e => { settings.count = Number(e.target.value); save(); });
+$('wp-move').addEventListener('click', () => invoke(wpView.unlocked ? 'lock_widgets' : 'unlock_widgets').catch(e => console.error(e)));
+// On the desktop, unlocked: the frame drags the whole window; Done keeps where it was left.
+$('desk-move').addEventListener('mousedown', e => {
+  if (e.button === 0 && !e.target.closest('button')) tauri.window.getCurrentWindow().startDragging().catch(err => console.error(err));
+});
+$('desk-done').addEventListener('click', () => invoke('lock_widgets').catch(e => console.error(e)));
 // The page follows the slider at once; the desktop when it is let go.
 $('wp-opacity').addEventListener('input', e => showOpacity(e.target.value));
 $('wp-opacity').addEventListener('change', e => { settings.opacity = Number(e.target.value); save(); });
@@ -2908,6 +2956,8 @@ async function boot() {
     setup(await invoke('get_info'));
     applySettings(await invoke('get_settings'));
     await tauri.event.listen('settings', e => applySettings(e.payload));
+    await tauri.event.listen('widgets-unlocked', e => setUnlocked(e.payload));
+    setUnlocked(await invoke('widgets_unlocked'));
     if (!DESKTOP) {
       await tauri.event.listen('navigate', e => { location.hash = e.payload; });
       setupAutostart();

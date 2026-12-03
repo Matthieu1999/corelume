@@ -766,10 +766,18 @@ button.action:focus-visible { outline: 2px solid var(--accent); outline-offset: 
    W 4 x 1), so any set packs into one block. The same widgets show on the Widgets page. */
 .wd-block { position: relative; }
 .wd-block > .wd { position: absolute; }
-#desktop-block { display: none; }
+.desk { display: none; position: relative; }
 html.desktop, html.desktop body { min-height: 0; overflow: hidden; background: transparent; }
 html.desktop .top, html.desktop main, html.desktop .tip { display: none; }
-html.desktop #desktop-block { display: block; }
+html.desktop .desk { display: block; }
+/* Unlocked: a dashed frame over the whole block to drag it by, and Done. */
+.desk-move { display: none; position: absolute; inset: 0; box-sizing: border-box; padding: 8px; border: 2px dashed var(--accent); border-radius: 12px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent); cursor: move; justify-content: center; align-items: flex-start; }
+html.unlocked .desk-move { display: flex; }
+.desk-bar { display: flex; align-items: center; gap: 8px; max-width: 100%; box-sizing: border-box; padding: 5px 5px 5px 12px; border: 1px solid var(--border);
+  border-radius: 9px; background: var(--surface-2); color: var(--ink-1); font-size: 12px; box-shadow: 0 6px 18px var(--shadow); cursor: default; }
+.desk-bar span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.desk-bar button { flex: none; height: 26px; padding: 0 12px; border: 0; border-radius: 7px; background: var(--accent); color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
 
 .wd {
   box-sizing: border-box;
@@ -908,6 +916,9 @@ html.desktop #desktop-block { display: block; }
 .wp-screen .wd-block { position: absolute; transform-origin: 0 0; }
 .wp-screen .wd { cursor: default; }
 .wp-screen.off .wd-block { opacity: 0.35; }
+.wp-move { display: block; margin-top: 10px; }
+.wp-arrange { display: flex; align-items: center; gap: 8px; }
+.wp-arrange select { max-width: none; }
 .wp-range { display: flex; align-items: center; gap: 8px; color: var(--ink-3); font-size: 12px; }
 .wp-range input { width: 120px; accent-color: var(--accent); }
 .wp-range output { min-width: 40px; text-align: right; color: var(--ink-1); font-variant-numeric: tabular-nums; }

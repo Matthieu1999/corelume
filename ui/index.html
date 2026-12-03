@@ -500,19 +500,21 @@
           </div>
           <div>
             <label class="row"><span><b>Screen</b></span><select id="set-screen" aria-label="Screen for the widgets"></select></label>
-            <div class="row"><span><b>Position</b><small>The block lines up with the edges of this spot and grows toward the middle.</small></span>
+            <div class="row"><span><b>Position</b><small id="wp-pos-hint"></small>
+                <button type="button" class="action wp-move" id="wp-move">Move on the desktop</button></span>
               <div class="screen-grid" id="pos-grid" role="radiogroup" aria-label="Widget position on the screen"></div></div>
-            <div class="row wrap"><span><b>Width</b><small>A column is one medium widget wide.</small></span>
-              <span class="segmented" role="radiogroup" aria-label="Width of the block">
-                <label><input type="radio" name="layout" value="column"><span>1 column</span></label>
-                <label><input type="radio" name="layout" value="grid2"><span>2</span></label>
-                <label><input type="radio" name="layout" value="grid3"><span>3</span></label>
-                <label><input type="radio" name="layout" value="row"><span>One row</span></label>
+            <div class="row wrap"><span><b>Arrange</b><small id="wp-arrange-hint"></small></span>
+              <span class="wp-arrange">
+                <span class="segmented" role="radiogroup" aria-label="Arrange by">
+                  <label><input type="radio" name="layout" value="columns"><span>Columns</span></label>
+                  <label><input type="radio" name="layout" value="rows"><span>Rows</span></label>
+                </span>
+                <select id="wp-count" aria-label="How many"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option></select>
               </span></div>
-            <div class="row" id="align-row"><span><b>Short last row</b><small>Under the left or the right columns.</small></span>
-              <span class="segmented" role="radiogroup" aria-label="Short last row">
-                <label><input type="radio" name="align" value="left"><span>Left</span></label>
-                <label><input type="radio" name="align" value="right"><span>Right</span></label>
+            <div class="row" id="align-row"><span><b id="wp-align-name">Short last row</b><small id="wp-align-hint"></small></span>
+              <span class="segmented" role="radiogroup" aria-label="Where a short last row or column goes">
+                <label><input type="radio" name="align" value="left"><span id="wp-align-start">Left</span></label>
+                <label><input type="radio" name="align" value="right"><span id="wp-align-end">Right</span></label>
               </span></div>
             <label class="row wrap"><span><b>Opacity</b><small>Solid reads better on a busy wallpaper.</small></span>
               <span class="wp-range">Glass<input type="range" id="wp-opacity" min="40" max="100" step="5" aria-label="Widget opacity">Solid<output id="wp-opacity-out" for="wp-opacity"></output></span></label>
@@ -568,8 +570,12 @@
     </section>
   </main>
 
-  <!-- The desktop widgets window (index.html?desktop) shows only this block. -->
-  <div class="wd-block" id="desktop-block"></div>
+  <!-- The desktop widgets window (index.html?desktop) shows only this block, and while it is
+       unlocked, a frame to drag it by and a Done button. -->
+  <div class="desk" id="desktop">
+    <div class="wd-block" id="desktop-block"></div>
+    <div class="desk-move" id="desk-move"><div class="desk-bar"><span>Drag to place</span><button type="button" id="desk-done">Done</button></div></div>
+  </div>
   <div class="tip" id="tip" role="status" hidden></div>
 </body>
 </html>

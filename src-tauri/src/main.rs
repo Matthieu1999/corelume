@@ -37,8 +37,8 @@ const WIDGET_KINDS: [(&str, &[&str]); 6] =
 /// Logical pixels kept between the block and the screen edges.
 const SCREEN_MARGIN: f64 = 16.0;
 const THEMES: [&str; 3] = ["system", "light", "dark"];
-/// Block width: one column of medium widgets, one row, or two or three columns.
-const LAYOUTS: [&str; 4] = ["column", "row", "grid2", "grid3"];
+/// The block is `count` columns of medium widgets wide, or `count` rows of them high.
+const MAX_COUNT: u8 = 8;
 
 /// One desktop widget. `of` is the component of a card or the reading of a reading widget,
 /// empty for the other kinds.
@@ -111,8 +111,14 @@ struct Settings {
     /// Cell of a 5×5 grid over that screen where the widgets sit, 0 to 4 each.
     row: u8,
     col: u8,
+    /// Where the user dragged the block instead, in logical pixels from the top-left of that
+    /// screen's work area; None follows the grid cell.
+    free_spot: Option<[f64; 2]>,
+    /// "columns" (the block is `count` medium widgets wide and grows down) or "rows" (`count`
+    /// high, growing sideways).
     layout: String,
-    /// Where a short last row goes in a grid layout: "left" or "right".
+    count: u8,
+    /// Where a short last row (or column) goes: "left" or "right" (top or bottom for rows).
     align: String,
     /// The Overview's "More readings" tiles, in the order the user arranged them.
     readings: Vec<String>,
@@ -129,7 +135,9 @@ impl Default for Settings {
             screen: String::new(),
             row: 0,
             col: 4,
-            layout: "column".into(),
+            free_spot: None,
+            layout: "columns".into(),
+            count: 1,
             align: "left".into(),
             readings: ["cpu-power", "gpu-vram", "mem-paging", "disk-read"].map(String::from).to_vec(),
         }
@@ -145,9 +153,15 @@ impl Settings {
         if !THEMES.contains(&self.theme.as_str()) {
             self.theme = "system".into();
         }
-        if !LAYOUTS.contains(&self.layout.as_str()) {
-            self.layout = "column".into();
-        }
+        // 1.1 had one column, rows of two or three, or one row.
+        (self.layout, self.count) = match self.layout.as_str() {
+            "columns" | "rows" => (self.layout.clone(), self.count.clamp(1, MAX_COUNT)),
+            "grid2" => ("columns".into(), 2),
+            "grid3" => ("columns".into(), 3),
+            "row" => ("rows".into(), 1),
+            _ => ("columns".into(), 1),
+        };
+        self.free_spot = self.free_spot.filter(|spot| spot.iter().all(|v| v.is_finite()));
         if self.align != "right" {
             self.align = "left".into();
         }
@@ -182,6 +196,14 @@ fn block_spot(block: (f64, f64), row: u8, col: u8, area: (f64, f64)) -> (f64, f6
         at.clamp(SCREEN_MARGIN, (total - size - SCREEN_MARGIN).max(SCREEN_MARGIN))
     };
     (start(col, area.0, block.0), start(row, area.1, block.1))
+}
+
+/// Where the block goes: where the user left it, kept whole on the screen, or its grid cell.
+fn widgets_spot(settings: &Settings, block: (f64, f64), area: (f64, f64)) -> (f64, f64) {
+    match settings.free_spot {
+        Some([x, y]) => (x.clamp(0.0, (area.0 - block.0).max(0.0)), y.clamp(0.0, (area.1 - block.1).max(0.0))),
+        None => block_spot(block, settings.row, settings.col, area),
+    }
 }
 
 #[derive(Serialize)]
@@ -232,6 +254,8 @@ struct Shared {
     /// Page a widget asked for before the main window existed.
     pending_page: Mutex<Option<String>>,
     settings: Mutex<Settings>,
+    /// The widgets are being moved on the desktop: in front, uncut, not placed by the page.
+    unlocked: AtomicBool,
 }
 
 struct TrayAutostart(CheckMenuItem<Wry>);
@@ -287,8 +311,13 @@ fn get_settings(shared: State<Shared>) -> Settings {
 
 #[tauri::command]
 async fn set_settings(app: AppHandle, shared: State<'_, Shared>, settings: Settings) -> Result<(), String> {
+    store_settings(&app, &shared, settings)
+}
+
+/// Cleans, saves and applies the settings, and tells every window.
+fn store_settings(app: &AppHandle, shared: &Shared, settings: Settings) -> Result<(), String> {
     let settings = settings.clean();
-    if let Some(path) = settings_file(&app) {
+    if let Some(path) = settings_file(app) {
         let json = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
         std::fs::write(path, json).map_err(|e| format!("could not save the settings: {e}"))?;
     }
@@ -296,10 +325,63 @@ async fn set_settings(app: AppHandle, shared: State<'_, Shared>, settings: Setti
     if let Ok(mut s) = shared.settings.lock() {
         *s = settings.clone();
     }
-    apply_widgets(&app, &settings);
-    apply_theme(&app, &settings.theme);
+    apply_widgets(app, &settings);
+    apply_theme(app, &settings.theme);
     let _ = app.emit("settings", settings);
     Ok(())
+}
+
+/// "Move on the desktop": the widgets come in front of every window, uncut, and their page
+/// lets the whole block be dragged, onto another screen too. Nothing is saved until Done.
+#[tauri::command]
+async fn unlock_widgets(app: AppHandle, shared: State<'_, Shared>) -> Result<(), String> {
+    let window = app.get_webview_window(WIDGETS_WINDOW).ok_or("no widgets on the desktop")?;
+    shared.unlocked.store(true, Ordering::SeqCst);
+    window.set_always_on_bottom(false).map_err(|e| e.to_string())?;
+    // On the event loop, after tao has applied the change above, which resets the styles.
+    let w = window.clone();
+    app.run_on_main_thread(move || {
+        float_above(&w);
+        clip_to_boxes(&w, &[], 1.0);
+    })
+    .map_err(|e| e.to_string())?;
+    let _ = app.emit("widgets-unlocked", true);
+    Ok(())
+}
+
+/// Done: the block's spot becomes its free spot, on the screen under its centre, and the
+/// widgets go back under every window.
+#[tauri::command]
+async fn lock_widgets(app: AppHandle, shared: State<'_, Shared>) -> Result<(), String> {
+    let window = app.get_webview_window(WIDGETS_WINDOW).ok_or("no widgets on the desktop")?;
+    let (at, size) = (window.outer_position().map_err(|e| e.to_string())?, window.outer_size().map_err(|e| e.to_string())?);
+    let centre = (at.x + size.width as i32 / 2, at.y + size.height as i32 / 2);
+    let monitor = app
+        .available_monitors()
+        .unwrap_or_default()
+        .into_iter()
+        .find(|m| {
+            let (p, s) = (m.position(), m.size());
+            (p.x..p.x + s.width as i32).contains(&centre.0) && (p.y..p.y + s.height as i32).contains(&centre.1)
+        })
+        .or_else(|| app.primary_monitor().ok().flatten())
+        .ok_or("no screen")?;
+    let (scale, area) = (monitor.scale_factor(), monitor.work_area());
+    let mut settings = shared.settings.lock().map(|s| s.clone()).unwrap_or_default();
+    settings.screen = monitor.name().cloned().unwrap_or_default();
+    settings.free_spot = Some([(at.x - area.position.x) as f64 / scale, (at.y - area.position.y) as f64 / scale]);
+    shared.unlocked.store(false, Ordering::SeqCst);
+    let _ = window.set_always_on_bottom(true);
+    let w = window.clone();
+    let _ = app.run_on_main_thread(move || pin_to_desktop(&w));
+    let _ = app.emit("widgets-unlocked", false);
+    // The page places the block again on the "settings" event: cut, and back at the bottom.
+    store_settings(&app, &shared, settings)
+}
+
+#[tauri::command]
+fn widgets_unlocked(shared: State<Shared>) -> bool {
+    shared.unlocked.load(Ordering::SeqCst)
 }
 
 /// The widgets window, once its page has laid the block out: the block's size and each
@@ -323,13 +405,18 @@ fn place_widgets(app: AppHandle, window: WebviewWindow, shared: State<Shared>, w
     let monitor = widget_screen(&app, &settings.screen).ok_or("no screen")?;
     let (scale, area) = (monitor.scale_factor(), monitor.work_area());
     let size = (area.size.width as f64 / scale, area.size.height as f64 / scale);
-    let (x, y) = block_spot((width, height), settings.row, settings.col, size);
     let px = |v: f64| (v * scale).round() as i32;
-    // Moved first, so a screen with another scale has taken effect before the size is set.
-    window.set_position(PhysicalPosition::new(area.position.x + px(x), area.position.y + px(y))).map_err(|e| e.to_string())?;
+    // While the user moves the block, only its size follows the page.
+    if !shared.unlocked.load(Ordering::SeqCst) {
+        let (x, y) = widgets_spot(&settings, (width, height), size);
+        // Moved first, so a screen with another scale has taken effect before the size is set.
+        window.set_position(PhysicalPosition::new(area.position.x + px(x), area.position.y + px(y))).map_err(|e| e.to_string())?;
+    }
     window.set_size(PhysicalSize::new(px(width).max(1) as u32, px(height).max(1) as u32)).map_err(|e| e.to_string())?;
-    clip_to_boxes(&window, &boxes, scale);
-    pin_to_desktop(&window);
+    if !shared.unlocked.load(Ordering::SeqCst) {
+        clip_to_boxes(&window, &boxes, scale);
+        pin_to_desktop(&window);
+    }
     Ok(())
 }
 
@@ -467,6 +554,11 @@ fn apply_widgets(app: &AppHandle, settings: &Settings) {
     match app.get_webview_window(WIDGETS_WINDOW) {
         Some(w) if !wanted => {
             let _ = w.destroy();
+            // Nothing left to move.
+            if let Some(shared) = app.try_state::<Shared>() {
+                shared.unlocked.store(false, Ordering::SeqCst);
+            }
+            let _ = app.emit("widgets-unlocked", false);
         }
         None if wanted => {
             if let Err(e) = build_widgets(app) {
@@ -499,10 +591,15 @@ fn build_widgets(app: &AppHandle) -> tauri::Result<()> {
 }
 
 /// Cuts the window to the widgets' rounded boxes (12 px corners, one pixel wider for their
-/// anti-aliased edges): Windows sends clicks outside the region to the window below.
+/// anti-aliased edges): Windows sends clicks outside the region to the window below. No boxes
+/// removes the cut.
 fn clip_to_boxes(window: &WebviewWindow, boxes: &[[f64; 4]], scale: f64) {
     use windows_sys::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, RGN_OR, SetWindowRgn};
     let Ok(hwnd) = window.hwnd() else { return };
+    if boxes.is_empty() {
+        unsafe { SetWindowRgn(hwnd.0, std::ptr::null_mut(), 1) };
+        return;
+    }
     let px = |v: f64| (v * scale).round() as i32;
     let corner = px(24.0);
     unsafe {
@@ -524,21 +621,36 @@ fn clip_to_boxes(window: &WebviewWindow, boxes: &[[f64; 4]], scale: f64) {
 /// TaskbarCreated message to it). Then it goes to the bottom of the window stack: a new
 /// window starts on top, and always-on-bottom only applies on the next move.
 fn pin_to_desktop(window: &WebviewWindow) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, GWL_EXSTYLE, GWLP_HWNDPARENT, GetWindowLongPtrW, HWND_BOTTOM, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-        SWP_NOSIZE, SetWindowLongPtrW, SetWindowPos, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
-    };
-    let Ok(hwnd) = window.hwnd() else { return };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, HWND_BOTTOM};
     let class: Vec<u16> = "Progman".encode_utf16().chain([0]).collect();
     let progman = unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) };
+    // No Progman (Explorer restarting): the owner stays as it was.
+    set_owner_and_level(window, (!progman.is_null()).then_some(progman), HWND_BOTTOM);
+}
+
+/// Unlocked, the widgets float in front of every window. Windows does not let a window owned
+/// by the desktop be topmost, so it has no owner until Done pins it again.
+fn float_above(window: &WebviewWindow) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::HWND_TOPMOST;
+    set_owner_and_level(window, Some(std::ptr::null_mut()), HWND_TOPMOST);
+}
+
+/// The owner (None keeps it), then the place in the window stack; always a tool window, with
+/// no taskbar button.
+fn set_owner_and_level(window: &WebviewWindow, owner: Option<windows_sys::Win32::Foundation::HWND>, level: windows_sys::Win32::Foundation::HWND) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GWLP_HWNDPARENT, GetWindowLongPtrW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowLongPtrW,
+        SetWindowPos, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    };
+    let Ok(hwnd) = window.hwnd() else { return };
     unsafe {
-        if !progman.is_null() {
-            SetWindowLongPtrW(hwnd.0, GWLP_HWNDPARENT, progman as isize);
+        if let Some(owner) = owner {
+            SetWindowLongPtrW(hwnd.0, GWLP_HWNDPARENT, owner as isize);
         }
         // tao sets WS_EX_APPWINDOW, which would win over WS_EX_TOOLWINDOW.
         let style = GetWindowLongPtrW(hwnd.0, GWL_EXSTYLE);
         SetWindowLongPtrW(hwnd.0, GWL_EXSTYLE, (style | WS_EX_TOOLWINDOW as isize) & !(WS_EX_APPWINDOW as isize));
-        SetWindowPos(hwnd.0, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        SetWindowPos(hwnd.0, level, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     }
 }
 
@@ -632,7 +744,10 @@ fn main() {
             check_update,
             install_update,
             list_screens,
-            place_widgets
+            place_widgets,
+            unlock_widgets,
+            lock_widgets,
+            widgets_unlocked
         ])
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
@@ -657,6 +772,7 @@ fn main() {
                 page: Mutex::default(),
                 pending_page: Mutex::default(),
                 settings: Mutex::new(settings.clone()),
+                unlocked: AtomicBool::new(false),
             });
             build_tray(app)?;
             let handle = app.handle().clone();
@@ -687,7 +803,7 @@ mod tests {
     fn settings_from_outside_are_cleaned() {
         let json = r#"{"unit":"K","theme":"neon","widgets":{"cpu":true,"gpu":false,"evil":true},"row":9,"layout":"x","align":"up","locked":true}"#;
         let s = serde_json::from_str::<Settings>(json).unwrap().clean();
-        assert_eq!((s.unit.as_str(), s.theme.as_str(), s.layout.as_str(), s.align.as_str()), ("C", "system", "column", "left"));
+        assert_eq!((s.unit.as_str(), s.theme.as_str(), s.layout.as_str(), s.count, s.align.as_str()), ("C", "system", "columns", 1, "left"));
         assert_eq!(s.widgets, [Widget::new("card", "cpu", "m")], "1.1 switches become medium cards");
         assert!(s.show_widgets && s.opacity == 92, "new fields take their defaults");
         assert_eq!((s.row, s.col), (4, 4), "row clamped, missing col takes its default");
@@ -740,6 +856,32 @@ mod tests {
         assert_eq!(screen_number(r"\\.\DISPLAY2"), Some(2));
         assert_eq!(screen_number(r"\\.\DISPLAY12"), Some(12));
         assert_eq!(screen_number("Generic PnP Monitor"), None);
+    }
+
+    #[test]
+    fn layouts_of_1_1_carry_over() {
+        let read = |json: &str| {
+            let s = serde_json::from_str::<Settings>(json).unwrap().clean();
+            (s.layout, s.count)
+        };
+        assert_eq!(read(r#"{"layout":"column"}"#), ("columns".into(), 1));
+        assert_eq!(read(r#"{"layout":"grid2"}"#), ("columns".into(), 2));
+        assert_eq!(read(r#"{"layout":"grid3"}"#), ("columns".into(), 3));
+        assert_eq!(read(r#"{"layout":"row"}"#), ("rows".into(), 1));
+        assert_eq!(read(r#"{"layout":"rows","count":5}"#), ("rows".into(), 5));
+        assert_eq!(read(r#"{"layout":"columns","count":40}"#), ("columns".into(), MAX_COUNT));
+        assert_eq!(read(r#"{"layout":"columns","count":0}"#), ("columns".into(), 1));
+    }
+
+    #[test]
+    fn a_free_block_stays_whole_on_its_screen() {
+        let area = (1920.0, 1040.0);
+        let free = |spot: [f64; 2]| Settings { free_spot: Some(spot), ..Settings::default() };
+        assert_eq!(widgets_spot(&free([700.0, 300.0]), (536.0, 400.0), area), (700.0, 300.0));
+        assert_eq!(widgets_spot(&free([1800.0, -50.0]), (536.0, 400.0), area), (1920.0 - 536.0, 0.0));
+        assert_eq!(widgets_spot(&free([300.0, 300.0]), (2400.0, 400.0), area).0, 0.0, "wider than the screen: from its left edge");
+        assert_eq!(widgets_spot(&Settings::default(), (536.0, 400.0), area), block_spot((536.0, 400.0), 0, 4, area), "no free spot: the grid");
+        assert_eq!(free([f64::NAN, 4.0]).clean().free_spot, None, "a spot that is not a number is dropped");
     }
 
     #[test]

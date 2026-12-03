@@ -24,8 +24,9 @@ it back, coloured only when something needs a look.
   running slower than usual, and the programs holding connections.
 - **Widgets** on your desktop, behind your windows: a card per component, any reading of the
   Overview, the PC's health on one line, the cores, the drives, or what limits a game, each in
-  one or two sizes. The Widgets page previews them to scale on your screen, places and orders
-  them, sets how see-through they are, and starts from presets. A click on a widget opens its page.
+  one or two sizes. The Widgets page arranges them as on your desktop, in as many columns or
+  rows as you like, puts the block on a spot of the screen or anywhere you drag it, sets how
+  see-through they are, and starts from presets. A click on a widget opens its page.
 
 ## Requirements
 
