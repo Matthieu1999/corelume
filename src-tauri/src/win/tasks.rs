@@ -6,7 +6,7 @@
 //! - "Start with Windows" is the `Corelume` value of the user's Run key (`--autostart`); the tray
 //!   and Settings toggle it.
 //!
-//! Up to 1.2, Corelume itself ran elevated, through the tasks `Corelume` (at logon) and
+//! Up to 1.2.0, Corelume itself ran elevated, through the tasks `Corelume` (at logon) and
 //! `Corelume (open)`: installing replaces them.
 
 use super::paths;
@@ -21,7 +21,7 @@ use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 pub const SENSORS_TASK: &str = "Corelume sensors";
-/// The elevated tasks of 1.2 and before.
+/// The elevated tasks of 1.2.0 and before.
 const OLD_TASKS: [&str; 2] = ["Corelume", "Corelume (open)"];
 pub const AUTOSTART_ARG: &str = "--autostart";
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";

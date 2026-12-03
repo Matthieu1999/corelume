@@ -36,7 +36,7 @@ it back, coloured only when something needs a look.
 
 ## Install
 
-1. Download `Corelume_1.2.0_x64-setup.exe` from the [latest release](../../releases/latest).
+1. Download `Corelume_1.2.1_x64-setup.exe` from the [latest release](../../releases/latest).
 2. Run it and accept the administrator prompt.
 
    The installer is not signed, so Windows SmartScreen may warn you: choose
