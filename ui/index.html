@@ -21,6 +21,7 @@
       <a href="#memory">Memory</a>
       <a href="#disks">Disks</a>
       <a href="#network">Network</a>
+      <a href="#widgets">Widgets</a>
       <a href="#settings" class="settings-tab" aria-label="Settings" title="Settings">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M19 7h1M4 17h3M13 17h7"/><circle cx="16" cy="7" r="2.5"/><circle cx="10" cy="17" r="2.5"/></svg>
       </a>
@@ -460,6 +461,80 @@
       </section>
     </section>
 
+    <!-- Widgets: the desktop block previewed to scale, its placement, the list and a gallery to add
+         from. Widgets, slots, options and gallery items are built by the script. -->
+    <section class="page detail" id="page-widgets" aria-label="Widgets" hidden>
+      <section class="card span-all status-card">
+        <div class="card-head ov-head"><h2>Widgets</h2><span class="sub">Small panels on your desktop, under every window. A click opens their page.</span>
+          <label class="wp-switch">Show on the desktop <input type="checkbox" class="switch" id="wp-show"></label></div>
+        <div class="status normal" id="wp-status">
+          <span class="status-icon" aria-hidden="true"></span>
+          <b id="wp-verdict">–</b>
+          <span class="why" id="wp-why"></span>
+        </div>
+      </section>
+
+      <section class="card span-2" aria-labelledby="wp-preview-title">
+        <div class="card-head"><h2 id="wp-preview-title">Preview</h2><span class="sub" id="wp-preview-sub"></span></div>
+        <div class="wp-screen" id="wp-screen"><div class="wd-block" id="wp-block"></div></div>
+        <p class="hint">To scale, on a plain background. Click a widget to change it.</p>
+      </section>
+
+      <section class="card" aria-labelledby="wp-place-title">
+        <h2 id="wp-place-title">Placement</h2>
+        <label class="row"><span><b>Screen</b></span><select id="set-screen" aria-label="Screen for the widgets"></select></label>
+        <div class="row"><span><b>Position</b><small>The block lines up with the edges of this spot and grows toward the middle.</small></span>
+          <div class="screen-grid" id="pos-grid" role="radiogroup" aria-label="Widget position on the screen"></div></div>
+        <div class="row wrap"><span><b>Width</b><small>A column is one medium widget wide.</small></span>
+          <span class="segmented" role="radiogroup" aria-label="Width of the block">
+            <label><input type="radio" name="layout" value="column"><span>1 column</span></label>
+            <label><input type="radio" name="layout" value="grid2"><span>2</span></label>
+            <label><input type="radio" name="layout" value="grid3"><span>3</span></label>
+            <label><input type="radio" name="layout" value="row"><span>One row</span></label>
+          </span></div>
+        <div class="row" id="align-row"><span><b>Short last row</b><small>Under the left or the right columns.</small></span>
+          <span class="segmented" role="radiogroup" aria-label="Short last row">
+            <label><input type="radio" name="align" value="left"><span>Left</span></label>
+            <label><input type="radio" name="align" value="right"><span>Right</span></label>
+          </span></div>
+        <label class="row wrap"><span><b>Opacity</b><small>Solid reads better on a busy wallpaper.</small></span>
+          <span class="wp-range">Glass<input type="range" id="wp-opacity" min="40" max="100" step="5" aria-label="Widget opacity">Solid<output id="wp-opacity-out" for="wp-opacity"></output></span></label>
+      </section>
+
+      <section class="card span-all" aria-labelledby="wp-mine-title">
+        <div class="head-wrap">
+          <h2 id="wp-mine-title">Your widgets</h2>
+          <span class="sub">In the order they are laid out · drag one by its handle to move it</span>
+          <div class="wp-presets">
+            <span class="sub">Start from</span>
+            <button type="button" class="action" data-preset="minimal">Minimal</button>
+            <button type="button" class="action" data-preset="gaming">Gaming</button>
+            <button type="button" class="action" data-preset="everything">Everything</button>
+            <button type="button" class="action" id="wp-undo" hidden>Undo</button>
+            <button type="button" class="wp-add" id="wp-add" aria-expanded="false" aria-controls="wp-gallery-card">Add a widget</button>
+          </div>
+        </div>
+        <p class="hint" id="wp-empty" hidden>No widgets yet. Start from a preset, or add one.</p>
+        <div class="wp-mine" id="wp-mine">
+          <div class="wp-slots" id="wp-slots"></div>
+          <aside class="wp-options" aria-labelledby="wp-opt-title">
+            <h3 id="wp-opt-title"></h3>
+            <p class="hint" id="wp-opt-hint"></p>
+            <div class="row" id="wp-size-row"><span><b>Size</b></span><span class="segmented" role="radiogroup" aria-label="Size" id="wp-size"></span></div>
+            <label class="row" id="wp-of-row"><span><b>Shows</b></span><select id="wp-of" aria-label="What it shows"></select></label>
+            <div class="row"><span></span><button type="button" class="action" id="wp-remove">Remove</button></div>
+          </aside>
+        </div>
+      </section>
+
+      <section class="card span-all" id="wp-gallery-card" aria-labelledby="wp-gallery-title" hidden>
+        <div class="head-wrap"><h2 id="wp-gallery-title">Add a widget</h2><span class="sub" id="wp-gallery-sub">At their real size, with live readings</span>
+          <button type="button" class="ov-close" id="wp-gallery-close" aria-label="Close">×</button></div>
+        <div class="ov-tabs" id="wp-tabs" role="tablist" aria-label="Component"></div>
+        <div class="wp-gallery" id="wp-gallery"></div>
+      </section>
+    </section>
+
     <!-- Settings -->
     <section class="page settings" id="page-settings" aria-label="Settings" hidden>
       <section class="card">
@@ -479,32 +554,6 @@
           </span></div>
       </section>
       <section class="card">
-        <h2>Desktop widgets</h2>
-        <p class="hint">Small panels pinned to the desktop, under your windows. Click one to open its page.</p>
-        <label class="row"><span><b>Processor</b></span><input type="checkbox" class="switch" data-widget="cpu"></label>
-        <label class="row"><span><b>Graphics</b></span><input type="checkbox" class="switch" data-widget="gpu"></label>
-        <label class="row"><span><b>Memory</b></span><input type="checkbox" class="switch" data-widget="memory"></label>
-        <label class="row"><span><b>Disks</b></span><input type="checkbox" class="switch" data-widget="disks"></label>
-        <label class="row"><span><b>Network</b></span><input type="checkbox" class="switch" data-widget="network"></label>
-        <label class="row"><span><b>Screen</b></span><select id="set-screen" aria-label="Screen for the widgets"></select></label>
-        <div class="row"><span><b>Position</b><small>Where they sit on that screen. They line up with the edges
-          of the chosen spot and spill toward the middle when they need more room.</small></span>
-          <div class="screen-grid" id="pos-grid" role="radiogroup" aria-label="Widget position on the screen"></div></div>
-        <div class="row"><span><b>Arrangement</b></span>
-          <span class="segmented" role="radiogroup" aria-label="Widget arrangement">
-            <label><input type="radio" name="layout" value="column"><span>Column</span></label>
-            <label><input type="radio" name="layout" value="row"><span>Row</span></label>
-            <label><input type="radio" name="layout" value="grid2"><span>2 per row</span></label>
-            <label><input type="radio" name="layout" value="grid3"><span>3 per row</span></label>
-          </span></div>
-        <div class="row" id="align-row"><span><b>Short last row</b><small>When the last row is not full, line it up
-          under the left or the right columns.</small></span>
-          <span class="segmented" role="radiogroup" aria-label="Short last row">
-            <label><input type="radio" name="align" value="left"><span>Left</span></label>
-            <label><input type="radio" name="align" value="right"><span>Right</span></label>
-          </span></div>
-      </section>
-      <section class="card">
         <h2>About</h2>
         <dl class="specs" id="about"></dl>
         <div class="row"><span><b>Updates</b><small id="update-note" aria-live="polite">Asks GitHub whether a newer
@@ -514,6 +563,8 @@
     </section>
   </main>
 
+  <!-- The desktop widgets window (index.html?desktop) shows only this block. -->
+  <div class="wd-block" id="desktop-block"></div>
   <div class="tip" id="tip" role="status" hidden></div>
 </body>
 </html>

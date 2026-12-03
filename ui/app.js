@@ -1716,18 +1716,7 @@ function tile(r) {
     grip.type = 'button';
     grip.title = 'Drag to move';
     grip.setAttribute('aria-label', `Move ${comp} ${r.fig.label}: drag it, or use the arrow keys`);
-    // Six dots, the usual sign for "drag me".
-    const NS = 'http://www.w3.org/2000/svg', dots = document.createElementNS(NS, 'svg');
-    dots.setAttribute('viewBox', '0 0 10 14');
-    dots.setAttribute('aria-hidden', 'true');
-    for (const [cx, cy] of [[2.5, 2.5], [7.5, 2.5], [2.5, 7], [7.5, 7], [2.5, 11.5], [7.5, 11.5]]) {
-      const c = document.createElementNS(NS, 'circle');
-      c.setAttribute('cx', cx);
-      c.setAttribute('cy', cy);
-      c.setAttribute('r', 1.3);
-      dots.append(c);
-    }
-    grip.append(dots);
+    grip.append(gripDots());
     grip.addEventListener('pointerdown', e => startDrag(e, t));
     grip.addEventListener('keydown', e => {
       const by = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -2, ArrowDown: 2 }[e.key];
@@ -1760,6 +1749,21 @@ function tile(r) {
   t.fig = fig;
   t.strip = strip;
   return t;
+}
+
+// Six dots, the usual sign for "drag me".
+function gripDots() {
+  const NS = 'http://www.w3.org/2000/svg', dots = document.createElementNS(NS, 'svg');
+  dots.setAttribute('viewBox', '0 0 10 14');
+  dots.setAttribute('aria-hidden', 'true');
+  for (const [cx, cy] of [[2.5, 2.5], [7.5, 2.5], [2.5, 7], [7.5, 7], [2.5, 11.5], [7.5, 11.5]]) {
+    const c = document.createElementNS(NS, 'circle');
+    c.setAttribute('cx', cx);
+    c.setAttribute('cy', cy);
+    c.setAttribute('r', 1.3);
+    dots.append(c);
+  }
+  return dots;
 }
 
 // The tiles' order on screen becomes the saved order, without rebuilding them.
@@ -1909,7 +1913,8 @@ function renderOverview(s) {
   renderOverviewPrograms();
 }
 
-const RENDER = { overview: renderOverview, cpu: renderCpu, gpu: renderGpu, memory: renderMemory, disks: renderDisks, network: renderNetwork };
+const RENDER = { overview: renderOverview, cpu: renderCpu, gpu: renderGpu, memory: renderMemory, disks: renderDisks, network: renderNetwork,
+  widgets: renderWidgets, desktop: renderDesktop };
 
 function render(s) {
   RENDER[page]?.(s);
@@ -1919,12 +1924,14 @@ function render(s) {
 function onSample(s) {
   recordAll(s);
   last = s;
-  if (!document.hidden) render(s); // minimised: keep history, skip drawing
+  // Minimised: keep history, skip drawing. The widgets sit under every window, so Chromium
+  // often counts them as hidden; they draw anyway, to be current the moment they show.
+  if (DESKTOP || !document.hidden) render(s);
 }
 
 // ---------- navigation ----------
 
-const PAGES = ['overview', 'cpu', 'gpu', 'memory', 'disks', 'network', 'settings'];
+const PAGES = ['overview', 'cpu', 'gpu', 'memory', 'disks', 'network', 'widgets', 'settings'];
 
 function go(name) {
   page = PAGES.includes(name) ? name : 'overview';
@@ -1932,9 +1939,9 @@ function go(name) {
   window.scrollTo(0, 0); // a page opens at its top, not at the last page's scroll
   document.querySelectorAll('.tabs a').forEach(a => a.setAttribute('aria-current', a.hash === '#' + page ? 'page' : 'false'));
   // The sampler adds the page's extra data (processes, modules, adapter details) only while it is open.
-  ovView.adding = false;
+  ovView.adding = wpView.adding = false;
   if (tauri) invoke('set_page', { page: ['overview', 'cpu', 'gpu', 'memory', 'disks', 'network'].includes(page) ? page : '' });
-  if (page === 'settings') listScreens().catch(e => console.error(e));
+  if (page === 'widgets') listScreens().catch(e => console.error(e));
   if (last) render(last);
 }
 
@@ -1981,7 +1988,8 @@ sortable($('ov-prog-table'), ovView.prog, () => renderOverviewPrograms());
 
 // ---------- settings ----------
 
-let settings = { unit: 'C', theme: 'system', widgets: {}, screen: '', row: 0, col: 4, layout: 'column', align: 'left', readings: ['cpu-power', 'gpu-vram', 'mem-paging', 'disk-read'] };
+let settings = { unit: 'C', theme: 'system', widgets: [], show_widgets: true, opacity: 92, screen: '', row: 0, col: 4, layout: 'column', align: 'left',
+  readings: ['cpu-power', 'gpu-vram', 'mem-paging', 'disk-read'] };
 
 // The 5 x 5 position picker, one radio per cell, named like a compass.
 const ROWS = ['Top', 'Upper', 'Middle', 'Lower', 'Bottom'];
@@ -2010,7 +2018,10 @@ function applySettings(s) {
   $('align-row').hidden = !['grid2', 'grid3'].includes(s.layout);
   $('set-screen').value = s.screen;
   document.querySelectorAll('input[name="pos"]').forEach(r => { r.checked = r.value === `${s.row},${s.col}`; });
-  document.querySelectorAll('input[data-widget]').forEach(c => { c.checked = !!s.widgets[c.dataset.widget]; });
+  $('wp-show').checked = s.show_widgets;
+  $('wp-opacity').value = s.opacity;
+  showOpacity(s.opacity);
+  if (DESKTOP) layDesktop();
   if (last) render(last);
 }
 
@@ -2027,7 +2038,8 @@ $('set-screen').addEventListener('change', e => { settings.screen = e.target.val
 // Screens are listed each time Settings opens, so a screen plugged in meanwhile shows up.
 // An empty value means "the main screen", which is also where an unplugged choice falls back.
 async function listScreens() {
-  const screens = tauri ? await invoke('list_screens') : [{ name: 'demo', label: 'Screen 1 · 1920 × 1080 (main)' }];
+  const screens = tauri ? await invoke('list_screens') : [{ name: 'demo', label: 'Screen 1 · 1920 × 1080 (main)', width: 1920, height: 1032 }];
+  wpView.screens = screens;
   const box = $('set-screen');
   box.replaceChildren(el('option', null, 'Main screen'), ...screens.map(sc => Object.assign(el('option', null, sc.label), { value: sc.name })));
   box.firstChild.value = '';
@@ -2036,11 +2048,591 @@ async function listScreens() {
     box.append(Object.assign(el('option', null, 'Screen not connected (using the main one)'), { value: settings.screen }));
   }
   box.value = settings.screen;
+  rerender();
 }
-document.querySelectorAll('input[data-widget]').forEach(c => c.addEventListener('change', () => {
-  settings.widgets = { ...settings.widgets, [c.dataset.widget]: c.checked };
+
+// ---------- Widgets: the desktop block (index.html?desktop) and the Widgets page ----------
+
+// The desktop window loads this page too, shows only the block and reuses the Overview's
+// readings and verdicts. It never reports a page to the sampler, so it never adds detail.
+const DESKTOP = new URLSearchParams(location.search).has('desktop');
+const UNIT = 128, GAP = 8, MAX_WIDGETS = 12;
+// Kinds and their sizes, as main.rs WIDGET_KINDS. A size is units wide by units high.
+const WIDGET_KINDS = {
+  card: { name: 'card', sizes: ['m', 'l'], hint: 'What the component is doing, its two lead figures and, large, its last 2 minutes.' },
+  reading: { name: 'reading', sizes: ['s', 'm'], hint: 'Any reading of the Overview and, medium, its last 2 minutes.' },
+  health: { name: 'PC health', sizes: ['w'], hint: 'Every component on one line, and the one that needs a look.' },
+  cores: { name: 'Cores', sizes: ['l'], hint: 'Each core, blue by load, with a warm mark when it is hot.' },
+  drives: { name: 'Drives', sizes: ['m', 'l'], hint: 'Free space on the fullest drives, to scale.' },
+  gaming: { name: 'Gaming', sizes: ['w'], hint: 'Whether the graphics card or one processor thread is at its limit.' },
+};
+const SPANS = { s: [1, 1], m: [2, 1], l: [2, 2], w: [4, 1] };
+const SIZE_NAMES = { s: 'Small', m: 'Medium', l: 'Large', w: 'Wide' };
+const LAYOUT_UNITS = { column: 2, grid2: 4, grid3: 6 };
+const LAYOUT_NAMES = { column: 'one column', grid2: '2 columns', grid3: '3 columns', row: 'one row' };
+const BLURBS = { 'card-m': 'two figures', 'card-l': 'verdict and history', 'reading-s': 'one reading', 'reading-m': 'one reading and history',
+  'health-w': 'every component', 'cores-l': 'every core', 'drives-m': 'the 2 fullest', 'drives-l': 'up to 5', 'gaming-w': 'card or processor' };
+// What the Add gallery offers under each tab, and the presets: [kind, of, size].
+const GALLERY = {
+  cpu: [['card', 'cpu', 'm'], ['card', 'cpu', 'l'], ['reading', 'cpu-temp', 's'], ['reading', 'cpu-power', 'm'], ['cores', '', 'l']],
+  gpu: [['card', 'gpu', 'm'], ['card', 'gpu', 'l'], ['reading', 'gpu-temp', 's'], ['reading', 'gpu-vram', 'm'], ['gaming', '', 'w']],
+  memory: [['card', 'memory', 'm'], ['card', 'memory', 'l'], ['reading', 'mem-used', 's'], ['reading', 'mem-paging', 'm']],
+  disks: [['card', 'disks', 'm'], ['card', 'disks', 'l'], ['drives', '', 'm'], ['drives', '', 'l'], ['reading', 'disk-free', 's'], ['reading', 'disk-read', 'm']],
+  network: [['card', 'network', 'm'], ['card', 'network', 'l'], ['reading', 'net-down', 's'], ['reading', 'net-up', 'm']],
+  several: [['health', '', 'w'], ['gaming', '', 'w']],
+};
+const PRESETS = {
+  minimal: [['health', '', 'w']],
+  gaming: [['gaming', '', 'w'], ['card', 'gpu', 'l'], ['card', 'cpu', 'l']],
+  everything: [['health', '', 'w'], ['card', 'cpu', 'm'], ['card', 'gpu', 'm'], ['card', 'memory', 'm'], ['card', 'disks', 'm'], ['card', 'network', 'm']],
+};
+const widgetOf = ([kind, of, size]) => ({ kind, of, size });
+const sameWidget = (a, b) => a.kind === b.kind && a.of === b.of && a.size === b.size;
+const units = n => n * UNIT + Math.max(0, n - 1) * GAP;
+const compName = id => COMPONENTS.find(([c]) => c === id)?.[1] ?? '';
+// The page a click opens: the card's or reading's component, the Overview for PC health.
+const pageOf = w => (w.kind === 'card' ? w.of
+  : w.kind === 'reading' ? { cpu: 'cpu', gpu: 'gpu', mem: 'memory', disk: 'disks', net: 'network' }[w.of.split('-')[0]]
+    : { health: 'overview', cores: 'cpu', drives: 'disks', gaming: 'gpu' }[w.kind]);
+
+function widgetName(w, readings) {
+  if (w.kind === 'card') return `${compName(w.of)} card`;
+  // "Processor power", but "Disks C: free": a drive letter keeps its capital.
+  const label = readings.find(r => r.id === w.of)?.fig.label.replace(/^[A-Z](?=[a-z])/, c => c.toLowerCase());
+  if (w.kind === 'reading') return `${compName(pageOf(w))} ${label ?? 'reading'}`;
+  return WIDGET_KINDS[w.kind].name;
+}
+
+// The block: widgets in their order, each at the first free spot (top to bottom, then left to
+// right) of a grid `cols` units wide, as CSS grid's dense packing does. With align 'right', a
+// short last row moves under the right columns. Boxes and sizes are in units.
+function packWidgets(list, layout, align) {
+  const spans = list.map(w => SPANS[w.size] || SPANS.m);
+  const cols = Math.max(...spans.map(([w]) => w), layout === 'row' ? sumOf(spans.map(([w]) => w)) : LAYOUT_UNITS[layout] || 2);
+  const taken = [];
+  const free = (x, y, w, h) => {
+    for (let r = y; r < y + h; r++) for (let c = x; c < x + w; c++) if (taken[r]?.[c]) return false;
+    return true;
+  };
+  const boxes = spans.map(([w, h]) => {
+    for (let y = 0; ; y++) {
+      for (let x = 0; x + w <= cols; x++) {
+        if (!free(x, y, w, h)) continue;
+        for (let r = y; r < y + h; r++) for (let c = x; c < x + w; c++) (taken[r] ??= [])[c] = true;
+        return { x, y, w, h };
+      }
+    }
+  });
+  const rows = Math.max(0, ...boxes.map(b => b.y + b.h));
+  const last = rows - 1;
+  const above = boxes.filter(b => b.y < last);
+  if (align === 'right' && above.length) {
+    // Widgets that start on the last row slide right, past any taller one reaching down into it.
+    const width = Math.max(...above.map(b => b.x + b.w));
+    const wall = Math.max(-1, ...above.filter(b => b.y + b.h > last).map(b => b.x + b.w - 1));
+    const end = Math.max(0, ...boxes.filter(b => b.y + b.h > last).map(b => b.x + b.w));
+    for (const b of boxes) if (b.y === last && b.x > wall) b.x += Math.max(0, width - end);
+  }
+  return { boxes, width: Math.max(0, ...boxes.map(b => b.x + b.w)), rows };
+}
+
+// Same maths as block_spot in main.rs: the block lines up with its cell of a 5 x 5 grid.
+function blockStart(index, total, size) {
+  const cell = total / 5;
+  return clamp(cell * index + 16 + (cell - 32 - size) * index / 4, 16, Math.max(16, total - size - 16));
+}
+
+// n marks over the 2 minutes, each the highest second of its slice, coloured by the most
+// serious state in that slice.
+const MARK_RANK = { power: 1, hw: 2, heat: 3 };
+function paintMarks(strip, st) {
+  const values = line(st.key), n = strip.children.length, per = HISTORY / n, off = HISTORY - values.length;
+  for (let m = 0; m < n; m++) {
+    let v = null, kind = '';
+    for (let c = Math.floor(m * per); c < Math.floor((m + 1) * per); c++) {
+      const i = c - off;
+      if (i < 0 || values[i] == null) continue;
+      if (v == null || values[i] > v) v = values[i];
+      const k = st.kind(i) || '';
+      if ((MARK_RANK[k] || 0) > (MARK_RANK[kind] || 0)) kind = k;
+    }
+    const cell = strip.children[m];
+    cell.className = v == null ? 'empty' : kind;
+    cell.style.height = v == null ? '0' : clamp(v / st.max * 100, 4, 100).toFixed(1) + '%';
+  }
+}
+
+// What every widget reads in one second: the Overview's rows, readings and summary.
+function widgetContext(s) {
+  const rows = overviewRows(s);
+  return { s, rows, byId: Object.fromEntries(rows.map(r => [r.id, r])), readings: overviewReadings(s, rows), summary: overviewSummary(rows) };
+}
+
+// One widget, built for its kind and size; update(ctx) fills it each second.
+function makeWidget(w) {
+  const root = el('div', 'wd ' + w.size);
+  const head = el('div', 'wd-head');
+  const icon = el('span', 'status-icon');
+  icon.setAttribute('aria-hidden', 'true');
+  const marks = n => {
+    const strip = el('div', 'vstrip');
+    strip.setAttribute('aria-hidden', 'true');
+    strip.append(...Array.from({ length: n }, () => el('i')));
+    return strip;
+  };
+  let toneNow = '';
+  const tone = t => {
+    const next = ['power', 'heat', 'full'].includes(t) ? t : '';
+    if (next === toneNow) return;
+    if (toneNow) root.classList.remove(toneNow);
+    if (next) root.classList.add(next);
+    toneNow = next;
+  };
+  let update = () => {};
+
+  if (w.kind === 'card') {
+    const name = el('b'), spec = el('span'), figs = [figure('wd-fig'), figure('wd-fig')], grid = el('div', 'wd-figs');
+    head.append(icon, name, spec);
+    grid.append(figs[0].box, figs[1].box);
+    const verdict = el('div', 'wd-verdict'), why = el('div', 'wd-why'), words = el('div'), strip = marks(60);
+    words.append(verdict, why);
+    root.append(...(w.size === 'l' ? [head, words, grid, strip] : [head, grid]));
+    update = ({ byId }) => {
+      const r = byId[w.of];
+      tone(r.tone);
+      name.textContent = r.name;
+      spec.textContent = r.spec;
+      verdict.textContent = r.verdict;
+      why.textContent = r.why;
+      r.figs.forEach((f, k) => setFigure(figs[k], f));
+      if (w.size === 'l') paintMarks(strip, r.strip);
+      root.title = `${r.name}: ${r.verdict}`;
+    };
+  } else if (w.kind === 'reading') {
+    const comp = el('span', w.size === 's' ? 'wd-comp' : null), name = el('b'), f = figure('wd-fig'), strip = marks(48);
+    if (w.size === 's') {
+      head.append(comp, icon);
+      root.append(head, f.box);
+    } else {
+      f.label.hidden = true;
+      head.append(comp, name, icon);
+      const split = el('div', 'wd-split');
+      split.append(f.box, strip);
+      root.append(head, split);
+    }
+    update = ({ readings }) => {
+      const r = readings.find(x => x.id === w.of);
+      if (!r) return;
+      const state = { serious: 'heat', critical: 'heat', warning: 'full' }[r.fig.tone] || '';
+      tone(state);
+      icon.hidden = !state;
+      comp.textContent = compName(r.comp);
+      name.textContent = r.fig.label;
+      // A temperature says how hot in words, not only in colour.
+      const word = w.of.endsWith('-temp') && STATES.find(x => x?.[0] === r.fig.tone)?.[1];
+      setFigure(f, word ? { ...r.fig, note: `${word} · ${r.fig.note}` } : r.fig);
+      if (w.size === 'm') paintMarks(strip, r.strip);
+      root.title = `${compName(r.comp)} ${r.fig.label}: ${r.fig.value} ${r.fig.unit}`;
+    };
+  } else if (w.kind === 'health') {
+    const verdict = el('b', 'big'), why = el('span'), grid = el('div', 'wd-health');
+    head.append(icon, verdict, why);
+    const cols = COMPONENTS.map(([id]) => {
+      const col = el('div'), label = el('span', 'label'), value = el('div', 'value'), b = el('b'), unit = el('i'), strip = marks(30);
+      col.dataset.page = id;
+      strip.classList.add('wd-mini');
+      value.append(b, unit);
+      col.append(label, value, strip);
+      grid.append(col);
+      return { id, col, label, b, unit, strip };
+    });
+    root.append(head, grid);
+    update = ({ byId, summary }) => {
+      tone(summary[0]);
+      verdict.textContent = summary[1];
+      why.textContent = summary[2];
+      for (const c of cols) {
+        const r = byId[c.id], f = r.figs[0];
+        c.col.classList.toggle('hot', r.tone === 'heat' || r.tone === 'full');
+        c.col.title = `${r.name}: ${r.verdict}`;
+        c.label.textContent = r.name;
+        c.b.textContent = f.value;
+        c.unit.textContent = f.unit;
+        paintMarks(c.strip, r.strip);
+      }
+    };
+  } else if (w.kind === 'cores') {
+    const end = el('span', 'end'), box = el('div', 'wd-cores'), note = el('span', 'ov-note'), strip = marks(60);
+    head.append(icon, el('span', null, 'Processor'), el('b', null, 'Cores'), end);
+    const names = coreNames(info.cores), cells = info.cores.map(() => el('i'));
+    const section = (label, sets) => {
+      const row = el('div', 'wd-cells');
+      for (const set of sets) {
+        const g = el('div');
+        g.append(...set.map(i => cells[i]));
+        row.append(g);
+      }
+      box.append(el('span', 'label', label), row);
+    };
+    if (isHybrid()) {
+      section('P-cores', [info.cores.flatMap((c, i) => (c.kind === 'P' ? [i] : []))]);
+      const clusters = new Map();
+      info.cores.forEach((c, i) => { if (c.kind === 'E') clusters.set(c.cluster, [...(clusters.get(c.cluster) || []), i]); });
+      section('E-cores, by cluster', [...clusters.values()]);
+    } else section('Cores', [info.cores.map((_, i) => i)]);
+    root.append(head, box, note, strip);
+    update = ({ s, byId }) => {
+      const loads = info.cores.map(c => coreLoad(s, c));
+      let busiest = 0, hottest = null;
+      info.cores.forEach((c, i) => {
+        const t = s.core_temps[i], hot = t != null && t >= cpuLimits[1];
+        cells[i].style.setProperty('--v', Math.round(12 + loads[i] * 0.88) + '%');
+        cells[i].classList.toggle('hot', hot);
+        cells[i].title = `${names[i]} · ${Math.round(loads[i])} %` + (t != null ? ` · ${tempText(t)}` : '');
+        if (loads[i] > loads[busiest]) busiest = i;
+        if (hot && (hottest == null || t > s.core_temps[hottest])) hottest = i;
+      });
+      tone(hottest != null ? 'heat' : '');
+      end.textContent = Math.round(s.cpu) + ' %';
+      const mhz = s.core_clocks[busiest];
+      note.textContent = hottest != null ? `Hot: ${names[hottest]} at ${tempText(s.core_temps[hottest])}`
+        : `Busiest: ${names[busiest]} at ${Math.round(loads[busiest])} %` + (mhz ? `, ${ghz(mhz)} GHz` : '');
+      paintMarks(strip, byId.cpu.strip);
+    };
+  } else if (w.kind === 'drives') {
+    const spec = el('span'), list = el('div', 'wd-drives'), note = el('span', 'ov-note end'), strip = marks(60);
+    head.append(icon, el('b', null, 'Disks'), spec);
+    // Large adds how busy the busiest drive is, and its last 2 minutes.
+    root.append(...(w.size === 'l' ? [head, list, note, strip] : [head, list]));
+    update = ({ s, byId }) => {
+      const vols = [...s.disks].sort((a, b) => usedOf(b) - usedOf(a));
+      const shown = vols.slice(0, w.size === 'l' ? 5 : 2);
+      const worst = shown.length ? usedOf(shown[0]) : 0;
+      tone(worst >= 0.97 ? 'heat' : worst >= 0.9 ? 'full' : '');
+      list.replaceChildren(...shown.map(v => {
+        const used = usedOf(v), row = el('div', 'wd-drive'), lineEl = el('div', 'wd-drive-line'), f = figure('x');
+        lineEl.append(el('b', null, v.mount), el('span', null, `${tb(v.free)} free` + (used >= 0.9 ? ' · almost full' : '')), el('span', 'of', `of ${tb(v.total)}`));
+        setFigure(f, reading('', '', '', used * 100, '', { zone: [90, 10], tone: used >= 0.97 ? 'serious' : used >= 0.9 ? 'warning' : '' }));
+        row.append(lineEl, f.gauge);
+        return row;
+      }));
+      spec.textContent = byId.disks.spec + (vols.length > shown.length ? ` · ${vols.length - shown.length} more` : '');
+      const a = byId.disks.figs[0];
+      note.textContent = a.value === '–' ? '' : `${a.label} ${a.value} ${a.unit} · ${a.note}`;
+      if (w.size === 'l') paintMarks(strip, byId.disks.strip);
+    };
+  } else if (w.kind === 'gaming') {
+    const left = el('div'), verdict = el('div', 'wd-verdict'), why = el('div', 'wd-why'), figs = [figure('wd-fig'), figure('wd-fig')];
+    const grid = el('div', 'wd-figs'), game = el('div', 'wd-game');
+    head.append(icon, el('span', null, 'Gaming'));
+    left.append(head, verdict, why);
+    grid.append(figs[0].box, figs[1].box);
+    game.append(left, grid);
+    root.append(game);
+    update = ({ s, byId }) => {
+      const g = info.gpu_error ? null : s.gpu, load = g?.load ?? null, top = Math.max(0, ...s.threads);
+      setFigure(figs[0], load == null ? noReading('Graphics card', 'no readings')
+        : reading('Graphics card', Math.round(load), '%', load, g.power_w != null ? `${Math.round(g.power_w)} of ${Math.round(g.power_limit_w ?? 0)} W` : ''));
+      setFigure(figs[1], reading('Busiest thread', Math.round(top), '%', top, `processor at ${Math.round(s.cpu)} %`));
+      const heat = byId.gpu.tone === 'heat';
+      const [v, y] = heat ? [byId.gpu.verdict, byId.gpu.why]
+        : load == null ? ['No graphics card readings', info.gpu_error || '']
+          : load >= 90 ? ['Graphics card at its limit', `The card is at ${Math.round(load)} %, the processor has room.`]
+            : top >= 90 ? ['One processor thread at its limit', `A thread is at ${Math.round(top)} %, the card at ${Math.round(load)} %.`]
+              : load < 30 && s.cpu < 30 ? ['Mostly idle', 'Neither part is busy.'] : ['Room on both', 'Neither part is at its limit.'];
+      tone(heat ? 'heat' : '');
+      verdict.textContent = v;
+      why.textContent = y;
+    };
+  }
+  root.widget = w;
+  root.update = update;
+  return root;
+}
+
+// Lays the widgets out in `block` and returns them, the block's size and each widget's box, in px.
+function layBlock(block, list) {
+  const pack = packWidgets(list, settings.layout, settings.align);
+  const step = UNIT + GAP;
+  const items = list.map((w, i) => {
+    const node = makeWidget(w), b = pack.boxes[i];
+    node.style.left = b.x * step + 'px';
+    node.style.top = b.y * step + 'px';
+    return node;
+  });
+  const size = [units(pack.width), units(pack.rows)];
+  block.style.width = size[0] + 'px';
+  block.style.height = size[1] + 'px';
+  block.replaceChildren(...items);
+  return { items, size, boxes: pack.boxes.map(b => [b.x * step, b.y * step, units(b.w), units(b.h)]) };
+}
+
+// ----- the desktop window -----
+
+const desk = { key: null, items: [], size: [0, 0], boxes: [] };
+
+// Rebuilds the block when the widgets or their arrangement change, then asks Corelume to put
+// the window on its screen and spot, which may have changed on their own.
+function layDesktop() {
+  const key = JSON.stringify([settings.widgets, settings.layout, settings.align]);
+  if (key !== desk.key) {
+    desk.key = key;
+    Object.assign(desk, layBlock($('desktop-block'), settings.widgets));
+    for (const node of desk.items) {
+      node.setAttribute('role', 'button');
+      node.addEventListener('click', e => {
+        const target = e.target.closest('[data-page]')?.dataset.page || pageOf(node.widget);
+        if (tauri) invoke('open_page', { page: target }).catch(err => console.error(err));
+      });
+    }
+    if (last) renderDesktop(last);
+  }
+  if (tauri && desk.items.length) invoke('place_widgets', { width: desk.size[0], height: desk.size[1], boxes: desk.boxes }).catch(e => console.error(e));
+}
+
+function renderDesktop(s) {
+  const ctx = widgetContext(s);
+  for (const node of desk.items) node.update(ctx);
+}
+
+// ----- the Widgets page -----
+
+// The selected widget, the Add gallery and its tab, the list a preset replaced, the screens,
+// and the widgets on the page (preview, list, gallery), all filled each second.
+const wpView = { selected: 0, adding: false, comp: 'cpu', undo: null, screens: [], key: null, items: [], blockSize: [0, 0], focus: null };
+
+function renderWidgets(s) {
+  const ctx = widgetContext(s);
+  buildWidgetsPage(ctx);
+  for (const node of wpView.items) node.update(ctx);
+  placePreview();
+}
+
+function buildWidgetsPage(ctx) {
+  const list = settings.widgets;
+  wpView.selected = clamp(wpView.selected, 0, Math.max(0, list.length - 1));
+  const key = JSON.stringify([list, settings.layout, settings.align, settings.show_widgets, settings.screen, settings.row, settings.col,
+    wpView.selected, wpView.adding && wpView.comp, !!wpView.undo, wpView.screens.length]);
+  if (key === wpView.key) return;
+  wpView.key = key;
+
+  // The status line: how many, where, or why none shows.
+  const n = list.length;
+  const screen = (wpView.screens.find(x => x.name === settings.screen)?.label || 'the main screen').split(' · ')[0];
+  const where = `${ROWS[settings.row]} ${COLS[settings.col]}, ${LAYOUT_NAMES[settings.layout]}`;
+  const [tone, verdict, why] = !n ? ['normal', 'No widgets yet', 'Start from a preset below, or add one.']
+    : !settings.show_widgets ? ['power', 'Hidden from the desktop', `Your ${n === 1 ? 'widget is' : n + ' widgets are'} kept. Switch them back on to show them.`]
+      : ['normal', `${n === 1 ? '1 widget' : n + ' widgets'} on ${screen}`, `${where}. They stay under your windows.`];
+  $('wp-status').className = 'status ' + tone;
+  text('wp-verdict', verdict);
+  text('wp-why', why);
+  $('wp-undo').hidden = !wpView.undo;
+
+  // Preview, at the screen's scale; a click selects.
+  const laid = layBlock($('wp-block'), list);
+  wpView.blockSize = laid.size;
+  $('wp-screen').classList.toggle('off', !settings.show_widgets);
+  laid.items.forEach((node, i) => {
+    node.classList.toggle('selected', i === wpView.selected);
+    node.addEventListener('click', e => { e.stopPropagation(); selectWidget(i); });
+  });
+
+  // Your widgets, at their real size, with a handle to move them and × to remove them.
+  const slots = list.map((w, i) => widgetSlot(w, i, ctx));
+  $('wp-slots').replaceChildren(...slots.map(x => x.slot));
+  $('wp-empty').hidden = n > 0;
+  $('wp-mine').hidden = !n;
+  renderWidgetOptions(ctx);
+  // Rebuilt slots lose the keyboard focus: give it back to the moved or selected one.
+  if (wpView.focus) {
+    slots[wpView.focus.i]?.[wpView.focus.part].focus();
+    wpView.focus = null;
+  }
+
+  // The Add gallery, under its tab.
+  const gallery = [];
+  $('wp-gallery-card').hidden = !wpView.adding;
+  $('wp-add').setAttribute('aria-expanded', wpView.adding);
+  if (wpView.adding) {
+    $('wp-tabs').replaceChildren(...[...COMPONENTS, ['several', 'Several']].map(([id, name]) => {
+      const b = el('button', null, name);
+      b.type = 'button';
+      b.setAttribute('role', 'tab');
+      b.setAttribute('aria-selected', wpView.comp === id);
+      b.addEventListener('click', () => { wpView.comp = id; rerender(); });
+      return b;
+    }));
+    const full = n >= MAX_WIDGETS;
+    text('wp-gallery-sub', full ? `${MAX_WIDGETS} widgets at most: remove one to add another` : 'At their real size, with live readings');
+    $('wp-gallery').replaceChildren(...GALLERY[wpView.comp].map(widgetOf).map(w => {
+      const item = el('div', 'wp-item'), node = makeWidget(w), cap = el('div', 'wp-item-cap');
+      const added = list.some(x => sameWidget(x, w));
+      const add = el('button', 'action', added ? 'Added' : 'Add');
+      add.type = 'button';
+      add.disabled = added || full;
+      add.setAttribute('aria-label', `Add the ${SIZE_NAMES[w.size].toLowerCase()} ${widgetName(w, ctx.readings)}`);
+      add.addEventListener('click', () => {
+        settings.widgets = [...settings.widgets, w];
+        wpView.selected = settings.widgets.length - 1;
+        wpView.undo = null;
+        save();
+      });
+      cap.append(el('span', 'wp-size', w.size.toUpperCase()), el('b', null, WIDGET_KINDS[w.kind].name.replace(/^./, c => c.toUpperCase())),
+        el('span', 'sub', BLURBS[`${w.kind}-${w.size}`]), add);
+      item.append(node, cap);
+      gallery.push(node);
+      return item;
+    }));
+  }
+  wpView.items = [...laid.items, ...slots.map(x => x.node), ...gallery];
+}
+
+function selectWidget(i) {
+  wpView.selected = i;
+  rerender();
+}
+
+// Every change to the list goes through here; only a preset leaves something to undo.
+function setWidgets(list, selected = wpView.selected, undo = null) {
+  settings.widgets = list;
+  wpView.selected = selected;
+  wpView.undo = undo;
   save();
+}
+
+// The selection after removing widget i: the same widget, or its neighbour.
+const afterRemove = i => (wpView.selected > i ? wpView.selected - 1 : Math.min(wpView.selected, settings.widgets.length - 2));
+
+// One widget in the list: its handle and name, the widget, and its remove button.
+function widgetSlot(w, i, ctx) {
+  const name = widgetName(w, ctx.readings);
+  const slot = el('div', 'wp-slot' + (i === wpView.selected ? ' selected' : ''));
+  const bar = el('div', 'wp-slot-bar');
+  const grip = el('button', 'ov-grip');
+  grip.type = 'button';
+  grip.title = 'Drag to move';
+  grip.setAttribute('aria-label', `Move the ${name}: drag it, or use the arrow keys`);
+  grip.append(gripDots());
+  const remove = el('button', 'ov-remove', '×');
+  remove.type = 'button';
+  remove.title = 'Remove';
+  remove.setAttribute('aria-label', `Remove the ${name}`);
+  remove.addEventListener('click', () => setWidgets(settings.widgets.filter((_, k) => k !== i), afterRemove(i)));
+  bar.append(grip, el('span', null, `${name.replace(/^./, c => c.toUpperCase())} · ${SIZE_NAMES[w.size].toLowerCase()}`), remove);
+  const node = makeWidget(w);
+  node.tabIndex = 0;
+  node.setAttribute('role', 'button');
+  node.setAttribute('aria-label', `Select the ${name}`);
+  node.setAttribute('aria-pressed', i === wpView.selected);
+  node.addEventListener('click', () => selectWidget(i));
+  node.addEventListener('keydown', e => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    e.preventDefault();
+    wpView.focus = { i, part: 'node' };
+    selectWidget(i);
+  });
+  slot.append(bar, node);
+  slot.dataset.index = i;
+
+  const moveTo = to => {
+    const list = [...settings.widgets];
+    list.splice(to, 0, ...list.splice(i, 1));
+    wpView.focus = { i: to, part: 'grip' };
+    setWidgets(list, to);
+  };
+  grip.addEventListener('keydown', e => {
+    const by = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[e.key];
+    if (by == null) return;
+    e.preventDefault();
+    const to = clamp(i + by, 0, settings.widgets.length - 1);
+    if (to !== i) moveTo(to);
+  });
+  // Drag: the slot moves among the others as the pointer passes over them; the order on
+  // screen is saved on release.
+  grip.addEventListener('pointerdown', e => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    grip.setPointerCapture(e.pointerId);
+    slot.classList.add('dragging');
+    const move = ev => {
+      const over = document.elementFromPoint(ev.clientX, ev.clientY)?.closest('.wp-slot');
+      if (!over || over === slot) return;
+      const box = over.getBoundingClientRect();
+      over.parentNode.insertBefore(slot, ev.clientX > box.left + box.width / 2 ? over.nextSibling : over);
+    };
+    const drop = () => {
+      grip.removeEventListener('pointermove', move);
+      slot.classList.remove('dragging');
+      const to = [...slot.parentNode.children].indexOf(slot);
+      if (to !== i) moveTo(to);
+    };
+    grip.addEventListener('pointermove', move);
+    grip.addEventListener('pointerup', drop, { once: true });
+    grip.addEventListener('pointercancel', drop, { once: true });
+  });
+  return { slot, node, grip };
+}
+
+// The selected widget's options: its size, and what a card or a reading shows.
+function renderWidgetOptions(ctx) {
+  const w = settings.widgets[wpView.selected];
+  if (!w) return;
+  const kind = WIDGET_KINDS[w.kind];
+  text('wp-opt-title', widgetName(w, ctx.readings).replace(/^./, c => c.toUpperCase()));
+  text('wp-opt-hint', kind.hint);
+  $('wp-size-row').hidden = kind.sizes.length < 2;
+  $('wp-size').replaceChildren(...kind.sizes.map(size => {
+    const label = el('label'), input = Object.assign(el('input'), { type: 'radio', name: 'wp-size', value: size, checked: size === w.size });
+    input.addEventListener('change', () => setWidgets(settings.widgets.map((x, k) => (k === wpView.selected ? { ...x, size } : x))));
+    label.append(input, el('span', null, SIZE_NAMES[size]));
+    return label;
+  }));
+  const box = $('wp-of');
+  $('wp-of-row').hidden = !['card', 'reading'].includes(w.kind);
+  if (w.kind === 'card') {
+    box.replaceChildren(...COMPONENTS.map(([id, name]) => Object.assign(el('option', null, name), { value: id })));
+  } else if (w.kind === 'reading') {
+    box.replaceChildren(...COMPONENTS.map(([id, name]) => {
+      const group = Object.assign(el('optgroup'), { label: name });
+      group.append(...ctx.readings.filter(r => r.comp === id).map(r => Object.assign(el('option', null, r.fig.label), { value: r.id })));
+      return group;
+    }));
+  }
+  box.value = w.of;
+}
+
+// The preview: the chosen screen's work area at the card's width, the block at its spot.
+function placePreview() {
+  const screen = wpView.screens.find(x => x.name === settings.screen) || wpView.screens.find(x => x.label.endsWith('(main)'))
+    || { label: 'Screen', width: 1920, height: 1032 };
+  const frame = $('wp-screen'), k = frame.clientWidth / screen.width;
+  if (!k) return;
+  frame.style.height = Math.round(screen.height * k) + 'px';
+  const [w, h] = wpView.blockSize;
+  $('wp-block').style.transform = `translate(${blockStart(settings.col, screen.width, w) * k}px, ${blockStart(settings.row, screen.height, h) * k}px) scale(${k})`;
+  text('wp-preview-sub', `${screen.label.split(' (')[0]} · without the taskbar`);
+}
+
+function showOpacity(v) {
+  document.documentElement.style.setProperty('--wd-opacity', v + '%');
+  $('wp-opacity-out').textContent = v + ' %';
+}
+
+$('wp-show').addEventListener('change', e => { settings.show_widgets = e.target.checked; save(); });
+// The page follows the slider at once; the desktop when it is let go.
+$('wp-opacity').addEventListener('input', e => showOpacity(e.target.value));
+$('wp-opacity').addEventListener('change', e => { settings.opacity = Number(e.target.value); save(); });
+document.querySelectorAll('[data-preset]').forEach(b => b.addEventListener('click', () => {
+  settings.show_widgets = true;
+  setWidgets(PRESETS[b.dataset.preset].map(widgetOf), 0, settings.widgets);
 }));
+$('wp-undo').addEventListener('click', () => setWidgets(wpView.undo, 0));
+$('wp-add').addEventListener('click', () => { wpView.adding = !wpView.adding; rerender(); });
+$('wp-gallery-close').addEventListener('click', () => { wpView.adding = false; rerender(); $('wp-add').focus(); });
+$('wp-of').addEventListener('change', e => setWidgets(settings.widgets.map((x, k) => (k === wpView.selected ? { ...x, of: e.target.value } : x))));
+$('wp-remove').addEventListener('click', () => setWidgets(settings.widgets.filter((_, k) => k !== wpView.selected), afterRemove(wpView.selected)));
+new ResizeObserver(() => { if (page === 'widgets') placePreview(); }).observe($('wp-screen'));
+
 
 async function setupAutostart() {
   const box = $('set-autostart');
@@ -2191,25 +2783,32 @@ function demoSource() {
 // ---------- start ----------
 
 async function boot() {
-  go(location.hash.slice(1));
+  // The desktop widgets window: only the block, and no page reported to the sampler.
+  if (DESKTOP) {
+    document.documentElement.classList.add('desktop');
+    page = 'desktop';
+  } else go(location.hash.slice(1));
   if (tauri) {
     text('source', 'Live');
     setup(await invoke('get_info'));
     applySettings(await invoke('get_settings'));
     await tauri.event.listen('settings', e => applySettings(e.payload));
-    await tauri.event.listen('navigate', e => { location.hash = e.payload; });
-    setupAutostart();
-    setupUpdates();
+    if (!DESKTOP) {
+      await tauri.event.listen('navigate', e => { location.hash = e.payload; });
+      setupAutostart();
+      setupUpdates();
+    }
     const history = await invoke('get_history');
     history.forEach(recordAll);
     if (history.length) { last = history.at(-1); render(last); }
     await tauri.event.listen('sample', e => onSample(e.payload));
-    const wanted = await invoke('take_page');
+    const wanted = DESKTOP ? null : await invoke('take_page');
     if (wanted) location.hash = wanted;
   } else {
     text('source', 'Demo data');
     const demo = demoSource();
     setup(demo.info);
+    settings.widgets = PRESETS.everything.map(widgetOf);
     applySettings(settings);
     for (let i = 0; i < HISTORY; i++) { last = demo.next(); recordAll(last); }
     render(last);

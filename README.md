@@ -22,7 +22,10 @@ it back, coloured only when something needs a look.
   its free space drawn to scale. Which programs read and write the drives.
 - **Network**: the path from this PC to the router, errors and dropped packets, a link
   running slower than usual, and the programs holding connections.
-- **Desktop widgets** that stay behind your windows, in a light, dark or system theme.
+- **Widgets** on your desktop, behind your windows: a card per component, any reading of the
+  Overview, the PC's health on one line, the cores, the drives, or what limits a game, each in
+  one or two sizes. The Widgets page previews them to scale on your screen, places and orders
+  them, sets how see-through they are, and starts from presets. A click on a widget opens its page.
 
 ## Requirements
 
@@ -86,6 +89,10 @@ Corelume, under **WebView2 Manager**). Processor is the share of the whole proce
 Each figure is an average over 30 seconds, taken 20 seconds after the change. Windows
 keeps shrinking the memory of an app left idle, so Task Manager's figures go down further
 over time: with the 5 widgets and the window closed, about 145 MB after a while.
+
+Since the widgets share one window, a first measurement on the same PC with six widgets and
+the window closed gives 221 MB reserved and 0.02 % of the processor, against 336 MB and
+0.06 % for five widgets in 1.0.0.
 
 Corelume reads your PC's sensors locally and sends nothing over the network. It goes online
 only when you click **Check for updates**, to ask GitHub for the latest release and download it.
