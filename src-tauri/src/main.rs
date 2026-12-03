@@ -13,29 +13,83 @@ use std::time::Duration;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{
-    AppHandle, Emitter, Manager, PhysicalPosition, RunEvent, State, Theme, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent, Wry,
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, RunEvent, State, Theme, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent, Wry,
 };
 use tauri_plugin_window_state::StateFlags;
 use win::{tasks, update};
 
 /// 2 minutes at 1 Hz, kept while the window is closed so reopening shows it at once.
 const HISTORY: usize = 120;
-/// Desktop widgets, in the order they are laid out.
-const WIDGETS: [&str; 5] = ["cpu", "gpu", "memory", "disks", "network"];
+/// The components, each with its page.
+const COMPONENTS: [&str; 5] = ["cpu", "gpu", "memory", "disks", "network"];
 /// Readings the Overview can show as tiles, in the catalogue's order (ui/app.js READINGS).
 const READINGS: [&str; 17] = [
     "cpu-load", "cpu-temp", "cpu-power", "gpu-load", "gpu-temp", "gpu-power", "gpu-vram", "mem-used", "mem-commit", "mem-paging",
     "disk-active", "disk-free", "disk-read", "disk-write", "net-down", "net-up", "net-errors",
 ];
-/// Their window labels; widget positions come from the settings, not the window-state plugin.
-const WIDGET_LABELS: [&str; 5] = ["widget-cpu", "widget-gpu", "widget-memory", "widget-disks", "widget-network"];
-/// Logical pixels: widget size, space between widgets, space kept from the screen edges.
-const WIDGET_SIZE: (f64, f64) = (240.0, 128.0);
-const WIDGET_GAP: f64 = 12.0;
+/// Every desktop widget lives in this one window, which holds the whole block: a window
+/// per widget cost about 25 MB each. Its position comes from the settings, not the
+/// window-state plugin.
+const WIDGETS_WINDOW: &str = "widgets";
+/// Widget kinds and the sizes each comes in (ui/app.js WIDGET_KINDS).
+const WIDGET_KINDS: [(&str, &[&str]); 6] =
+    [("card", &["m", "l"]), ("reading", &["s", "m"]), ("health", &["w"]), ("cores", &["l"]), ("drives", &["m", "l"]), ("gaming", &["w"])];
+/// Logical pixels kept between the block and the screen edges.
 const SCREEN_MARGIN: f64 = 16.0;
 const THEMES: [&str; 3] = ["system", "light", "dark"];
-/// One column, one row, or rows of two or three.
-const LAYOUTS: [&str; 4] = ["column", "row", "grid2", "grid3"];
+/// The block is `count` columns of medium widgets wide, or `count` rows of them high.
+const MAX_COUNT: u8 = 8;
+
+/// One desktop widget. `of` is the component of a card or the reading of a reading widget,
+/// empty for the other kinds.
+#[derive(Serialize, Deserialize, Clone, Default, PartialEq, Debug)]
+#[serde(default)]
+struct Widget {
+    kind: String,
+    of: String,
+    size: String,
+}
+
+impl Widget {
+    fn new(kind: &str, of: &str, size: &str) -> Self {
+        Self { kind: kind.into(), of: of.into(), size: size.into() }
+    }
+
+    /// Every distinct widget once, the most a cleaned list holds: each kind's sizes, times the
+    /// components of a card or the readings of a reading.
+    fn variants() -> usize {
+        WIDGET_KINDS
+            .iter()
+            .map(|(kind, sizes)| sizes.len() * if *kind == "card" { COMPONENTS.len() } else if *kind == "reading" { READINGS.len() } else { 1 })
+            .sum()
+    }
+
+    fn is_known(&self) -> bool {
+        let Some((_, sizes)) = WIDGET_KINDS.iter().find(|(kind, _)| *kind == self.kind) else { return false };
+        sizes.contains(&self.size.as_str())
+            && match self.kind.as_str() {
+                "card" => COMPONENTS.contains(&self.of.as_str()),
+                "reading" => READINGS.contains(&self.of.as_str()),
+                _ => self.of.is_empty(),
+            }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum WidgetList {
+    List(Vec<Widget>),
+    /// Up to 1.1: one switch per component.
+    Switches(BTreeMap<String, bool>),
+}
+
+/// Reads the widget list, or the switches of 1.1, which become medium cards.
+fn widget_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Widget>, D::Error> {
+    Ok(match WidgetList::deserialize(d)? {
+        WidgetList::List(list) => list,
+        WidgetList::Switches(on) => COMPONENTS.iter().filter(|c| on.get(**c) == Some(&true)).map(|c| Widget::new("card", c, "m")).collect(),
+    })
+}
 
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
@@ -44,16 +98,27 @@ struct Settings {
     unit: String,
     /// "system", "light" or "dark".
     theme: String,
-    /// Widget id → shown.
-    widgets: BTreeMap<String, bool>,
+    /// Desktop widgets, in the order they are laid out.
+    #[serde(deserialize_with = "widget_list")]
+    widgets: Vec<Widget>,
+    /// Off hides the widgets and keeps the list.
+    show_widgets: bool,
+    /// Widget background, 40 (glass) to 100 (solid) %.
+    opacity: u8,
     /// Screen the widgets sit on, by its Windows name ("\\.\DISPLAY2"); "" or an unplugged
     /// screen means the main one.
     screen: String,
     /// Cell of a 5×5 grid over that screen where the widgets sit, 0 to 4 each.
     row: u8,
     col: u8,
+    /// Where the user dragged the block instead, in logical pixels from the top-left of that
+    /// screen's work area; None follows the grid cell.
+    free_spot: Option<[f64; 2]>,
+    /// "columns" (the block is `count` medium widgets wide and grows down) or "rows" (`count`
+    /// high, growing sideways).
     layout: String,
-    /// Where a short last row goes in a grid layout: "left" or "right".
+    count: u8,
+    /// Where a short last row (or column) goes: "left" or "right" (top or bottom for rows).
     align: String,
     /// The Overview's "More readings" tiles, in the order the user arranged them.
     readings: Vec<String>,
@@ -64,11 +129,15 @@ impl Default for Settings {
         Self {
             unit: "C".into(),
             theme: "system".into(),
-            widgets: BTreeMap::new(),
+            widgets: Vec::new(),
+            show_widgets: true,
+            opacity: 92,
             screen: String::new(),
             row: 0,
             col: 4,
-            layout: "column".into(),
+            free_spot: None,
+            layout: "columns".into(),
+            count: 1,
             align: "left".into(),
             readings: ["cpu-power", "gpu-vram", "mem-paging", "disk-read"].map(String::from).to_vec(),
         }
@@ -84,15 +153,27 @@ impl Settings {
         if !THEMES.contains(&self.theme.as_str()) {
             self.theme = "system".into();
         }
-        if !LAYOUTS.contains(&self.layout.as_str()) {
-            self.layout = "column".into();
-        }
+        // 1.1 had one column, rows of two or three, or one row.
+        (self.layout, self.count) = match self.layout.as_str() {
+            "columns" | "rows" => (self.layout.clone(), self.count.clamp(1, MAX_COUNT)),
+            "grid2" => ("columns".into(), 2),
+            "grid3" => ("columns".into(), 3),
+            "row" => ("rows".into(), 1),
+            _ => ("columns".into(), 1),
+        };
+        self.free_spot = self.free_spot.filter(|spot| spot.iter().all(|v| v.is_finite()));
         if self.align != "right" {
             self.align = "left".into();
         }
         self.row = self.row.min(4);
         self.col = self.col.min(4);
-        self.widgets.retain(|id, _| WIDGETS.contains(&id.as_str()));
+        self.opacity = self.opacity.clamp(40, 100);
+        // Known widgets only, each once (one of every widget is allowed), in the user's order.
+        let mut seen = Vec::new();
+        self.widgets.retain(|w| w.is_known() && !seen.contains(w) && {
+            seen.push(w.clone());
+            true
+        });
         // Known readings only, each once, in the user's order.
         let mut seen = Vec::new();
         self.readings.retain(|id| READINGS.contains(&id.as_str()) && !seen.contains(id) && {
@@ -103,35 +184,26 @@ impl Settings {
     }
 }
 
-/// Top-left corners of `n` widgets, in logical pixels from the work area's top-left. The
+/// Top-left corner of the widget block, in logical pixels from the work area's top-left. The
 /// block sits in cell (row, col) of a 5×5 grid over the work area and lines up like the
 /// cell: left column flush left, right column flush right, centre column centred (same for
 /// rows). It may spill past its cell, toward the middle of the screen, but stays on screen.
-/// A short last row starts under the first column, or ends under the last with `right`.
-fn widget_spots(n: usize, row: u8, col: u8, layout: &str, right: bool, area: (f64, f64)) -> Vec<(f64, f64)> {
-    let (w, h) = WIDGET_SIZE;
-    let cols = match layout {
-        "row" => n,
-        "grid2" => 2,
-        "grid3" => 3,
-        _ => 1,
-    }
-    .clamp(1, n.max(1));
-    let rows = n.div_ceil(cols);
-    let block = (cols as f64 * (w + WIDGET_GAP) - WIDGET_GAP, rows as f64 * (h + WIDGET_GAP) - WIDGET_GAP);
+/// ui/app.js blockStart previews the same maths.
+fn block_spot(block: (f64, f64), row: u8, col: u8, area: (f64, f64)) -> (f64, f64) {
     let start = |index: u8, total: f64, size: f64| {
         let cell = total / 5.0;
         let at = cell * index as f64 + SCREEN_MARGIN + (cell - 2.0 * SCREEN_MARGIN - size) * index as f64 / 4.0;
         at.clamp(SCREEN_MARGIN, (total - size - SCREEN_MARGIN).max(SCREEN_MARGIN))
     };
-    let (x0, y0) = (start(col, area.0, block.0), start(row, area.1, block.1));
-    let shift = if right { cols - (n - rows.saturating_sub(1) * cols) } else { 0 };
-    (0..n)
-        .map(|i| {
-            let (r, c) = (i / cols, i % cols + if i / cols == rows - 1 { shift } else { 0 });
-            (x0 + c as f64 * (w + WIDGET_GAP), y0 + r as f64 * (h + WIDGET_GAP))
-        })
-        .collect()
+    (start(col, area.0, block.0), start(row, area.1, block.1))
+}
+
+/// Where the block goes: where the user left it, kept whole on the screen, or its grid cell.
+fn widgets_spot(settings: &Settings, block: (f64, f64), area: (f64, f64)) -> (f64, f64) {
+    match settings.free_spot {
+        Some([x, y]) => (x.clamp(0.0, (area.0 - block.0).max(0.0)), y.clamp(0.0, (area.1 - block.1).max(0.0))),
+        None => block_spot(block, settings.row, settings.col, area),
+    }
 }
 
 #[derive(Serialize)]
@@ -140,6 +212,9 @@ struct Screen {
     name: String,
     /// "Screen 2 · 2560 × 1440 (main)", with the number Windows shows in Display settings.
     label: String,
+    /// Work area (the screen minus the taskbar) in logical pixels, for the Widgets page preview.
+    width: f64,
+    height: f64,
 }
 
 /// "\\.\DISPLAY2" → 2, the number Windows' Display settings "Identify" shows.
@@ -165,7 +240,8 @@ fn list_screens(app: AppHandle) -> Vec<Screen> {
             let number = screen_number(&name).unwrap_or(i as u32 + 1);
             let main = if main.as_ref() == Some(&name) { " (main)" } else { "" };
             let label = format!("Screen {number} · {} × {}{main}", m.size().width, m.size().height);
-            Some(Screen { name, label })
+            let (scale, area) = (m.scale_factor(), m.work_area().size);
+            Some(Screen { name, label, width: area.width as f64 / scale, height: area.height as f64 / scale })
         })
         .collect()
 }
@@ -178,6 +254,8 @@ struct Shared {
     /// Page a widget asked for before the main window existed.
     pending_page: Mutex<Option<String>>,
     settings: Mutex<Settings>,
+    /// The widgets are being moved on the desktop: in front, uncut, not placed by the page.
+    unlocked: AtomicBool,
 }
 
 struct TrayAutostart(CheckMenuItem<Wry>);
@@ -233,17 +311,112 @@ fn get_settings(shared: State<Shared>) -> Settings {
 
 #[tauri::command]
 async fn set_settings(app: AppHandle, shared: State<'_, Shared>, settings: Settings) -> Result<(), String> {
+    store_settings(&app, &shared, settings)
+}
+
+/// Cleans, saves and applies the settings, and tells every window.
+fn store_settings(app: &AppHandle, shared: &Shared, settings: Settings) -> Result<(), String> {
     let settings = settings.clean();
-    if let Some(path) = settings_file(&app) {
+    if let Some(path) = settings_file(app) {
         let json = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
         std::fs::write(path, json).map_err(|e| format!("could not save the settings: {e}"))?;
     }
-    apply_widgets(&app, &settings);
-    apply_theme(&app, &settings.theme);
+    // Stored first: a widgets window built here asks for them as it starts.
     if let Ok(mut s) = shared.settings.lock() {
         *s = settings.clone();
     }
+    apply_widgets(app, &settings);
+    apply_theme(app, &settings.theme);
     let _ = app.emit("settings", settings);
+    Ok(())
+}
+
+/// "Move on the desktop": the widgets come in front of every window, uncut, and their page
+/// lets the whole block be dragged, onto another screen too. Nothing is saved until Done.
+#[tauri::command]
+async fn unlock_widgets(app: AppHandle, shared: State<'_, Shared>) -> Result<(), String> {
+    let window = app.get_webview_window(WIDGETS_WINDOW).ok_or("no widgets on the desktop")?;
+    shared.unlocked.store(true, Ordering::SeqCst);
+    window.set_always_on_bottom(false).map_err(|e| e.to_string())?;
+    // On the event loop, after tao has applied the change above, which resets the styles.
+    let w = window.clone();
+    app.run_on_main_thread(move || {
+        float_above(&w);
+        clip_to_boxes(&w, &[], 1.0);
+    })
+    .map_err(|e| e.to_string())?;
+    let _ = app.emit("widgets-unlocked", true);
+    Ok(())
+}
+
+/// Done: the block's spot becomes its free spot, on the screen under its centre, and the
+/// widgets go back under every window.
+#[tauri::command]
+async fn lock_widgets(app: AppHandle, shared: State<'_, Shared>) -> Result<(), String> {
+    let window = app.get_webview_window(WIDGETS_WINDOW).ok_or("no widgets on the desktop")?;
+    let (at, size) = (window.outer_position().map_err(|e| e.to_string())?, window.outer_size().map_err(|e| e.to_string())?);
+    let centre = (at.x + size.width as i32 / 2, at.y + size.height as i32 / 2);
+    let monitor = app
+        .available_monitors()
+        .unwrap_or_default()
+        .into_iter()
+        .find(|m| {
+            let (p, s) = (m.position(), m.size());
+            (p.x..p.x + s.width as i32).contains(&centre.0) && (p.y..p.y + s.height as i32).contains(&centre.1)
+        })
+        .or_else(|| app.primary_monitor().ok().flatten())
+        .ok_or("no screen")?;
+    let (scale, area) = (monitor.scale_factor(), monitor.work_area());
+    let mut settings = shared.settings.lock().map(|s| s.clone()).unwrap_or_default();
+    settings.screen = monitor.name().cloned().unwrap_or_default();
+    settings.free_spot = Some([(at.x - area.position.x) as f64 / scale, (at.y - area.position.y) as f64 / scale]);
+    shared.unlocked.store(false, Ordering::SeqCst);
+    let _ = window.set_always_on_bottom(true);
+    let w = window.clone();
+    let _ = app.run_on_main_thread(move || pin_to_desktop(&w));
+    let _ = app.emit("widgets-unlocked", false);
+    // The page places the block again on the "settings" event: cut, and back at the bottom.
+    store_settings(&app, &shared, settings)
+}
+
+#[tauri::command]
+fn widgets_unlocked(shared: State<Shared>) -> bool {
+    shared.unlocked.load(Ordering::SeqCst)
+}
+
+/// The widgets window, once its page has laid the block out: the block's size and each
+/// widget's box (x, y, width, height), in CSS pixels. The block goes to its spot on the chosen
+/// screen, and the window is cut to the boxes, so the gaps and empty corners of the block let
+/// clicks through to the desktop.
+#[tauri::command]
+fn place_widgets(app: AppHandle, window: WebviewWindow, shared: State<Shared>, width: f64, height: f64, boxes: Vec<[f64; 4]>) -> Result<(), String> {
+    if window.label() != WIDGETS_WINDOW {
+        return Err("only the widgets window places itself".into());
+    }
+    let fits = |v: f64, max: f64| v.is_finite() && (0.0..=max).contains(&v);
+    let ok = fits(width, 20_000.0)
+        && fits(height, 20_000.0)
+        && boxes.len() <= Widget::variants()
+        && boxes.iter().all(|&[x, y, w, h]| fits(x, width) && fits(y, height) && fits(w, width - x) && fits(h, height - y));
+    if !ok {
+        return Err("widget block out of range".into());
+    }
+    let settings = shared.settings.lock().map(|s| s.clone()).unwrap_or_default();
+    let monitor = widget_screen(&app, &settings.screen).ok_or("no screen")?;
+    let (scale, area) = (monitor.scale_factor(), monitor.work_area());
+    let size = (area.size.width as f64 / scale, area.size.height as f64 / scale);
+    let px = |v: f64| (v * scale).round() as i32;
+    // While the user moves the block, only its size follows the page.
+    if !shared.unlocked.load(Ordering::SeqCst) {
+        let (x, y) = widgets_spot(&settings, (width, height), size);
+        // Moved first, so a screen with another scale has taken effect before the size is set.
+        window.set_position(PhysicalPosition::new(area.position.x + px(x), area.position.y + px(y))).map_err(|e| e.to_string())?;
+    }
+    window.set_size(PhysicalSize::new(px(width).max(1) as u32, px(height).max(1) as u32)).map_err(|e| e.to_string())?;
+    if !shared.unlocked.load(Ordering::SeqCst) {
+        clip_to_boxes(&window, &boxes, scale);
+        pin_to_desktop(&window);
+    }
     Ok(())
 }
 
@@ -374,42 +547,33 @@ fn apply_theme(app: &AppHandle, theme: &str) {
     }
 }
 
-/// Opens the widgets the settings ask for, closes the others, and lays them out on the
-/// chosen screen's work area (the screen minus the taskbar).
+/// Opens the widgets window when the settings show widgets, closes it otherwise. An open
+/// window lays itself out again on the "settings" event and calls place_widgets.
 fn apply_widgets(app: &AppHandle, settings: &Settings) {
-    let shown: Vec<&str> = WIDGETS.into_iter().filter(|id| settings.widgets.get(*id) == Some(&true)).collect();
-    for (id, label) in WIDGETS.iter().zip(WIDGET_LABELS) {
-        if !shown.contains(id) {
-            if let Some(w) = app.get_webview_window(label) {
-                let _ = w.destroy();
+    let wanted = settings.show_widgets && !settings.widgets.is_empty();
+    match app.get_webview_window(WIDGETS_WINDOW) {
+        Some(w) if !wanted => {
+            let _ = w.destroy();
+            // Nothing left to move.
+            if let Some(shared) = app.try_state::<Shared>() {
+                shared.unlocked.store(false, Ordering::SeqCst);
+            }
+            let _ = app.emit("widgets-unlocked", false);
+        }
+        None if wanted => {
+            if let Err(e) = build_widgets(app) {
+                eprintln!("widgets: {e}");
             }
         }
-    }
-    let Some(monitor) = widget_screen(app, &settings.screen) else { return };
-    let (scale, area) = (monitor.scale_factor(), monitor.work_area());
-    let size = (area.size.width as f64 / scale, area.size.height as f64 / scale);
-    let spots = widget_spots(shown.len(), settings.row, settings.col, &settings.layout, settings.align == "right", size);
-    for (id, (x, y)) in shown.into_iter().zip(spots) {
-        let spot = PhysicalPosition::new(area.position.x + (x * scale).round() as i32, area.position.y + (y * scale).round() as i32);
-        match app.get_webview_window(&format!("widget-{id}")) {
-            Some(w) => {
-                let _ = w.set_position(spot);
-            }
-            None => {
-                if let Err(e) = build_widget(app, id, spot, scale) {
-                    eprintln!("widget {id}: {e}");
-                }
-            }
-        }
+        _ => {}
     }
 }
 
-fn build_widget(app: &AppHandle, id: &str, spot: PhysicalPosition<i32>, scale: f64) -> tauri::Result<()> {
-    let (w, h) = WIDGET_SIZE;
-    let window = WebviewWindowBuilder::new(app, format!("widget-{id}"), WebviewUrl::App(format!("widget.html#{id}").into()))
-        .title(format!("Corelume widget: {id}"))
-        .inner_size(w, h)
-        .position(spot.x as f64 / scale, spot.y as f64 / scale)
+/// Built 1 × 1, so nothing shows until its page has laid the block out and placed it.
+fn build_widgets(app: &AppHandle) -> tauri::Result<()> {
+    let window = WebviewWindowBuilder::new(app, WIDGETS_WINDOW, WebviewUrl::App("index.html?desktop".into()))
+        .title("Corelume widgets")
+        .inner_size(1.0, 1.0)
         .decorations(false)
         .transparent(true)
         .shadow(false)
@@ -422,10 +586,32 @@ fn build_widget(app: &AppHandle, id: &str, spot: PhysicalPosition<i32>, scale: f
         .focused(false)
         .focusable(false)
         .build()?;
-    // The builder's logical position can land a few pixels off on mixed-DPI screens.
-    window.set_position(spot)?;
     pin_to_desktop(&window);
     Ok(())
+}
+
+/// Cuts the window to the widgets' rounded boxes (12 px corners, one pixel wider for their
+/// anti-aliased edges): Windows sends clicks outside the region to the window below. No boxes
+/// removes the cut.
+fn clip_to_boxes(window: &WebviewWindow, boxes: &[[f64; 4]], scale: f64) {
+    use windows_sys::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, RGN_OR, SetWindowRgn};
+    let Ok(hwnd) = window.hwnd() else { return };
+    if boxes.is_empty() {
+        unsafe { SetWindowRgn(hwnd.0, std::ptr::null_mut(), 1) };
+        return;
+    }
+    let px = |v: f64| (v * scale).round() as i32;
+    let corner = px(24.0);
+    unsafe {
+        let region = CreateRectRgn(0, 0, 0, 0);
+        for &[x, y, w, h] in boxes {
+            let part = CreateRoundRectRgn(px(x) - 1, px(y) - 1, px(x + w) + 2, px(y + h) + 2, corner, corner);
+            CombineRgn(region, region, part, RGN_OR);
+            DeleteObject(part);
+        }
+        // The window owns the region from here on.
+        SetWindowRgn(hwnd.0, region, 1);
+    }
 }
 
 /// Owned by the desktop window (Progman), a widget comes back up with the desktop on
@@ -435,21 +621,36 @@ fn build_widget(app: &AppHandle, id: &str, spot: PhysicalPosition<i32>, scale: f
 /// TaskbarCreated message to it). Then it goes to the bottom of the window stack: a new
 /// window starts on top, and always-on-bottom only applies on the next move.
 fn pin_to_desktop(window: &WebviewWindow) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, GWL_EXSTYLE, GWLP_HWNDPARENT, GetWindowLongPtrW, HWND_BOTTOM, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-        SWP_NOSIZE, SetWindowLongPtrW, SetWindowPos, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
-    };
-    let Ok(hwnd) = window.hwnd() else { return };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, HWND_BOTTOM};
     let class: Vec<u16> = "Progman".encode_utf16().chain([0]).collect();
     let progman = unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) };
+    // No Progman (Explorer restarting): the owner stays as it was.
+    set_owner_and_level(window, (!progman.is_null()).then_some(progman), HWND_BOTTOM);
+}
+
+/// Unlocked, the widgets float in front of every window. Windows does not let a window owned
+/// by the desktop be topmost, so it has no owner until Done pins it again.
+fn float_above(window: &WebviewWindow) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::HWND_TOPMOST;
+    set_owner_and_level(window, Some(std::ptr::null_mut()), HWND_TOPMOST);
+}
+
+/// The owner (None keeps it), then the place in the window stack; always a tool window, with
+/// no taskbar button.
+fn set_owner_and_level(window: &WebviewWindow, owner: Option<windows_sys::Win32::Foundation::HWND>, level: windows_sys::Win32::Foundation::HWND) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GWLP_HWNDPARENT, GetWindowLongPtrW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowLongPtrW,
+        SetWindowPos, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    };
+    let Ok(hwnd) = window.hwnd() else { return };
     unsafe {
-        if !progman.is_null() {
-            SetWindowLongPtrW(hwnd.0, GWLP_HWNDPARENT, progman as isize);
+        if let Some(owner) = owner {
+            SetWindowLongPtrW(hwnd.0, GWLP_HWNDPARENT, owner as isize);
         }
         // tao sets WS_EX_APPWINDOW, which would win over WS_EX_TOOLWINDOW.
         let style = GetWindowLongPtrW(hwnd.0, GWL_EXSTYLE);
         SetWindowLongPtrW(hwnd.0, GWL_EXSTYLE, (style | WS_EX_TOOLWINDOW as isize) & !(WS_EX_APPWINDOW as isize));
-        SetWindowPos(hwnd.0, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        SetWindowPos(hwnd.0, level, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     }
 }
 
@@ -527,7 +728,7 @@ fn main() {
         .plugin(
             tauri_plugin_window_state::Builder::default()
                 .with_state_flags(StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED)
-                .with_denylist(&WIDGET_LABELS)
+                .with_denylist(&[WIDGETS_WINDOW])
                 .build(),
         )
         .invoke_handler(tauri::generate_handler![
@@ -542,7 +743,11 @@ fn main() {
             set_autostart,
             check_update,
             install_update,
-            list_screens
+            list_screens,
+            place_widgets,
+            unlock_widgets,
+            lock_widgets,
+            widgets_unlocked
         ])
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
@@ -567,6 +772,7 @@ fn main() {
                 page: Mutex::default(),
                 pending_page: Mutex::default(),
                 settings: Mutex::new(settings.clone()),
+                unlocked: AtomicBool::new(false),
             });
             build_tray(app)?;
             let handle = app.handle().clone();
@@ -595,16 +801,54 @@ mod tests {
 
     #[test]
     fn settings_from_outside_are_cleaned() {
-        let json = r#"{"unit":"K","theme":"neon","widgets":{"cpu":true,"evil":true},"row":9,"layout":"x","align":"up","locked":true}"#;
+        let json = r#"{"unit":"K","theme":"neon","widgets":{"cpu":true,"gpu":false,"evil":true},"row":9,"layout":"x","align":"up","locked":true}"#;
         let s = serde_json::from_str::<Settings>(json).unwrap().clean();
-        assert_eq!((s.unit.as_str(), s.theme.as_str(), s.layout.as_str(), s.align.as_str()), ("C", "system", "column", "left"));
-        assert_eq!(s.widgets.keys().collect::<Vec<_>>(), ["cpu"]);
+        assert_eq!((s.unit.as_str(), s.theme.as_str(), s.layout.as_str(), s.count, s.align.as_str()), ("C", "system", "columns", 1, "left"));
+        assert_eq!(s.widgets, [Widget::new("card", "cpu", "m")], "1.1 switches become medium cards");
+        assert!(s.show_widgets && s.opacity == 92, "new fields take their defaults");
         assert_eq!((s.row, s.col), (4, 4), "row clamped, missing col takes its default");
         assert_eq!(s.readings, ["cpu-power", "gpu-vram", "mem-paging", "disk-read"], "missing readings take the default tiles");
         let json = r#"{"readings":["net-up","<img>","cpu-load","net-up"]}"#;
         assert_eq!(serde_json::from_str::<Settings>(json).unwrap().clean().readings, ["net-up", "cpu-load"], "unknown and repeated readings dropped");
         let json = r#"{"readings":[]}"#;
         assert!(serde_json::from_str::<Settings>(json).unwrap().clean().readings.is_empty(), "no tiles is a choice too");
+    }
+
+    #[test]
+    fn widgets_from_outside_are_cleaned() {
+        let json = r#"{"opacity":7,"widgets":[
+            {"kind":"card","of":"gpu","size":"l"},
+            {"kind":"card","of":"gpu","size":"s"},
+            {"kind":"card","of":"<img>","size":"m"},
+            {"kind":"reading","of":"net-up","size":"s"},
+            {"kind":"reading","of":"cpu","size":"m"},
+            {"kind":"health","size":"w"},
+            {"kind":"health","of":"cpu","size":"w"},
+            {"kind":"drives","size":"l"},
+            {"kind":"clock","size":"s"},
+            {"size":"m"}
+        ]}"#;
+        let s = serde_json::from_str::<Settings>(json).unwrap().clean();
+        assert_eq!(s.widgets, [Widget::new("card", "gpu", "l"), Widget::new("reading", "net-up", "s"), Widget::new("health", "", "w"), Widget::new("drives", "", "l")]);
+        assert_eq!(s.opacity, 40);
+        let many = format!(r#"{{"widgets":[{}]}}"#, vec![r#"{"kind":"reading","of":"cpu-load","size":"s"}"#; 600].join(","));
+        assert_eq!(serde_json::from_str::<Settings>(&many).unwrap().clean().widgets.len(), 1, "the same widget only once");
+        // One of every widget is allowed: all 49 stay.
+        let every: Vec<Widget> = WIDGET_KINDS
+            .iter()
+            .flat_map(|(kind, sizes)| {
+                let of: Vec<&str> = match *kind {
+                    "card" => COMPONENTS.to_vec(),
+                    "reading" => READINGS.to_vec(),
+                    _ => vec![""],
+                };
+                sizes.iter().flat_map(move |size| of.clone().into_iter().map(move |of| Widget::new(kind, of, size)))
+            })
+            .collect();
+        assert_eq!(every.len(), Widget::variants());
+        assert_eq!(Widget::variants(), 49);
+        let all = Settings { widgets: every.clone(), ..Settings::default() }.clean();
+        assert_eq!(all.widgets, every);
     }
 
     #[test]
@@ -615,30 +859,42 @@ mod tests {
     }
 
     #[test]
-    fn widgets_line_up_with_their_grid_cell() {
+    fn layouts_of_1_1_carry_over() {
+        let read = |json: &str| {
+            let s = serde_json::from_str::<Settings>(json).unwrap().clean();
+            (s.layout, s.count)
+        };
+        assert_eq!(read(r#"{"layout":"column"}"#), ("columns".into(), 1));
+        assert_eq!(read(r#"{"layout":"grid2"}"#), ("columns".into(), 2));
+        assert_eq!(read(r#"{"layout":"grid3"}"#), ("columns".into(), 3));
+        assert_eq!(read(r#"{"layout":"row"}"#), ("rows".into(), 1));
+        assert_eq!(read(r#"{"layout":"rows","count":5}"#), ("rows".into(), 5));
+        assert_eq!(read(r#"{"layout":"columns","count":40}"#), ("columns".into(), MAX_COUNT));
+        assert_eq!(read(r#"{"layout":"columns","count":0}"#), ("columns".into(), 1));
+    }
+
+    #[test]
+    fn a_free_block_stays_whole_on_its_screen() {
         let area = (1920.0, 1040.0);
-        // Top-right, one column: flush with the right edge, stacked down.
-        let s = widget_spots(5, 0, 4, "column", false, area);
-        assert_eq!(s[0], (1920.0 - 16.0 - 240.0, 16.0));
-        assert_eq!(s[4], (1664.0, 16.0 + 4.0 * 140.0));
-        // Bottom-left, one row: flush with the bottom edge, going right.
-        let s = widget_spots(5, 4, 0, "row", false, area);
-        assert_eq!(s[0], (16.0, 1040.0 - 16.0 - 128.0));
-        assert_eq!(s[1].0, 16.0 + 252.0);
-        // Centre, rows of two: the 492 x 408 block is centred on the screen.
-        let s = widget_spots(5, 2, 2, "grid2", false, area);
-        assert_eq!(s[0], (960.0 - 246.0, 520.0 - 204.0));
-        assert_eq!(s[2], (714.0, 316.0 + 140.0));
-        // A row wider than the screen still starts on screen.
-        let s = widget_spots(5, 0, 4, "row", false, (1000.0, 600.0));
-        assert_eq!(s[0].0, 16.0);
-        assert!(widget_spots(0, 0, 0, "grid3", true, area).is_empty());
-        // Five in rows of two: the fifth sits under the left column, or the right one.
-        assert_eq!(widget_spots(5, 0, 0, "grid2", false, area)[4], (16.0, 16.0 + 2.0 * 140.0));
-        assert_eq!(widget_spots(5, 0, 0, "grid2", true, area)[4], (16.0 + 252.0, 16.0 + 2.0 * 140.0));
-        // Rows of three: two left over end under the second and third columns; a full row moves nothing.
-        let s = widget_spots(5, 0, 0, "grid3", true, area);
-        assert_eq!((s[3].0, s[4].0), (16.0 + 252.0, 16.0 + 504.0));
-        assert_eq!(widget_spots(4, 0, 0, "grid2", true, area)[3].0, 16.0 + 252.0);
+        let free = |spot: [f64; 2]| Settings { free_spot: Some(spot), ..Settings::default() };
+        assert_eq!(widgets_spot(&free([700.0, 300.0]), (536.0, 400.0), area), (700.0, 300.0));
+        assert_eq!(widgets_spot(&free([1800.0, -50.0]), (536.0, 400.0), area), (1920.0 - 536.0, 0.0));
+        assert_eq!(widgets_spot(&free([300.0, 300.0]), (2400.0, 400.0), area).0, 0.0, "wider than the screen: from its left edge");
+        assert_eq!(widgets_spot(&Settings::default(), (536.0, 400.0), area), block_spot((536.0, 400.0), 0, 4, area), "no free spot: the grid");
+        assert_eq!(free([f64::NAN, 4.0]).clean().free_spot, None, "a spot that is not a number is dropped");
+    }
+
+    #[test]
+    fn the_block_lines_up_with_its_grid_cell() {
+        let area = (1920.0, 1040.0);
+        let block = (536.0, 400.0);
+        // Corners: flush with the edges, 16 px in.
+        assert_eq!(block_spot(block, 0, 0, area), (16.0, 16.0));
+        assert_eq!(block_spot(block, 0, 4, area), (1920.0 - 16.0 - 536.0, 16.0));
+        assert_eq!(block_spot(block, 4, 0, area), (16.0, 1040.0 - 16.0 - 400.0));
+        // Centre: centred on the screen.
+        assert_eq!(block_spot(block, 2, 2, area), (960.0 - 268.0, 520.0 - 200.0));
+        // A block wider than the screen still starts on screen.
+        assert_eq!(block_spot((1400.0, 128.0), 0, 4, (1000.0, 600.0)).0, 16.0);
     }
 }
