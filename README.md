@@ -36,7 +36,7 @@ it back, coloured only when something needs a look.
 
 ## Install
 
-1. Download `Corelume_1.1.0_x64-setup.exe` from the [latest release](../../releases/latest).
+1. Download `Corelume_1.2.0_x64-setup.exe` from the [latest release](../../releases/latest).
 2. Run it and accept the administrator prompt.
 
    The installer is not signed, so Windows SmartScreen may warn you: choose
@@ -91,7 +91,7 @@ Each figure is an average over 30 seconds, taken 20 seconds after the change. Wi
 keeps shrinking the memory of an app left idle, so Task Manager's figures go down further
 over time: with the 5 widgets and the window closed, about 145 MB after a while.
 
-Since the widgets share one window, a first measurement on the same PC with six widgets and
+Since 1.2.0 the widgets share one window: a first measurement on the same PC with six widgets and
 the window closed gives 221 MB reserved and 0.02 % of the processor, against 336 MB and
 0.06 % for five widgets in 1.0.0.
 
