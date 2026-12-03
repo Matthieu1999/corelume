@@ -24,11 +24,12 @@ pub fn commit_and_cache() -> Option<(u64, u64, u64)> {
     Some((p.CommitTotal as u64 * page, p.CommitLimit as u64 * page, p.SystemCache as u64 * page))
 }
 
-/// Paging to disk and the page file's use. Three counters, cheap enough to read every second,
-/// so the Memory page opens with its last 2 minutes.
+/// Paging to disk, the page file's use and the modified pages. Four counters, cheap enough to
+/// read every second, so the Memory page opens with its last 2 minutes.
 pub struct Paging {
     query: PDH_HQUERY,
     reads: PDH_HCOUNTER,
+    modified: Option<PDH_HCOUNTER>,
     /// Absent when there is no page file.
     usage: Option<(PDH_HCOUNTER, PDH_HCOUNTER)>,
 }
@@ -49,32 +50,34 @@ impl Paging {
             return None;
         }
         // Built before the counters, so Drop closes the query if the first one fails.
-        let mut paging = Self { query, reads: null_mut(), usage: None };
+        let mut paging = Self { query, reads: null_mut(), modified: None, usage: None };
         let add = |path: &str| {
             let mut counter = null_mut();
             (unsafe { PdhAddEnglishCounterW(query, wide(path).as_ptr(), 0, &mut counter) } == 0).then_some(counter)
         };
         paging.reads = add(r"\Memory\Page Reads/sec")?;
         paging.usage = add(r"\Paging File(_Total)\% Usage").zip(add(r"\Paging File(_Total)\% Usage Peak"));
+        paging.modified = add(r"\Memory\Modified Page List Bytes");
         // Page Reads/sec is a rate: it needs a first sample to diff against.
         unsafe { PdhCollectQueryData(query) };
         Some(paging)
     }
 
-    /// Hard page reads per second (reads from disk to bring memory back), and the page file's
-    /// use and peak use in %.
-    pub fn read(&mut self) -> (Option<f32>, Option<f32>, Option<f32>) {
+    /// Hard page reads per second (reads from disk to bring memory back), the page file's use
+    /// and peak use in %, and the bytes of modified pages (changes waiting to be written to disk).
+    pub fn read(&mut self) -> (Option<f32>, Option<f32>, Option<f32>, Option<u64>) {
         if unsafe { PdhCollectQueryData(self.query) } != 0 {
-            return (None, None, None);
+            return (None, None, None, None);
         }
         let value = |counter: PDH_HCOUNTER| {
             let mut v: PDH_FMT_COUNTERVALUE = unsafe { std::mem::zeroed() };
             let ok = unsafe { PdhGetFormattedCounterValue(counter, PDH_FMT_DOUBLE, null_mut(), &mut v) } == 0;
             // The struct starts zeroed, so reading the value is sound even when the call failed.
-            (ok && v.CStatus <= 1).then_some(unsafe { v.Anonymous.doubleValue } as f32)
+            (ok && v.CStatus <= 1).then_some(unsafe { v.Anonymous.doubleValue })
         };
-        let (usage, peak) = self.usage.map_or((None, None), |(u, p)| (value(u), value(p)));
-        (value(self.reads), usage, peak)
+        let pct = |counter| value(counter).map(|v| v as f32);
+        let (usage, peak) = self.usage.map_or((None, None), |(u, p)| (pct(u), pct(p)));
+        (pct(self.reads), usage, peak, self.modified.and_then(value).map(|v| v as u64))
     }
 }
 

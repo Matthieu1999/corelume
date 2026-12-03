@@ -431,6 +431,7 @@ main { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .part-compressed { --c: color-mix(in srgb, var(--accent) 72%, var(--surface)); }
 .part-windows { --c: color-mix(in srgb, var(--accent) 50%, var(--surface)); }
 .part-other { --c: color-mix(in srgb, var(--accent) 32%, var(--surface)); }
+.part-modified { --c: color-mix(in srgb, var(--ink-2) 65%, var(--surface)); }
 .part-cache { --c: color-mix(in srgb, var(--ink-2) 40%, var(--surface)); }
 .part-free { --c: color-mix(in srgb, var(--ink-3) 22%, var(--surface)); }
 .part-reserved { --c: var(--axis); }

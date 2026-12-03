@@ -622,7 +622,7 @@ function renderGpu(s) {
 
   // The four readings, each against the card's own limits.
   const busiest = engines && topEngine(engines);
-  setKpi(gpuKpis.load, { sub: '3D and compute', value: fixed(g.load), unit: '%', pct: g.load, lo: '0 %', hi: '100 %',
+  setKpi(gpuKpis.load, { sub: 'busiest engine', value: fixed(g.load), unit: '%', pct: g.load, lo: '0 %', hi: '100 %',
     note: !engines ? '' : engines[busiest] >= 1 ? `Busiest engine: ${ENGINE_NAMES[busiest]} at ${Math.round(engines[busiest])} %` : 'Engines idle',
     mm: minAvgMax('gpu', v => Math.round(v) + ' %') });
   const limits = gpuLimits(g), top = limits[2] + 2;
@@ -698,15 +698,16 @@ let lastBreakdown = null;
 let lastMemPrograms = null;
 let lastModules = null;
 const memSize = b => (b >= GIB / 10 ? gib(b) + ' GB' : Math.round(b / 2 ** 20) + ' MB');
-// Every byte installed, in use then available then reserved. Parts with sub-parts list them.
+// Every byte installed: in use, waiting to be written, available, reserved. Parts with sub-parts list them.
 const PARTS = [
   { id: 'programs', label: 'Programs', value: b => b.programs, text: 'Private memory of the running programs. They are all in the table below.' },
   { id: 'compressed', label: 'Compressed memory', value: b => b.compressed, text: 'Program memory Windows compressed instead of writing it to disk. Task Manager does not list it.' },
   { id: 'windows', label: 'Windows and drivers', value: b => b.nonpaged + b.paged + b.code + b.system_cache, text: 'The Windows kernel, its drivers and the system file cache.',
     subs: b => [['Never paged out', b.nonpaged], ['Can be paged out', b.paged], ['Driver code', b.code], ['System file cache', b.system_cache]] },
-  { id: 'other', label: 'Other in use', value: b => b.other + b.modified,
-    text: 'Files and DLLs shared by programs, counted once, page tables, memory locked by drivers, and changes waiting to be written to disk.',
-    subs: b => [['Waiting to be written to disk', b.modified]] },
+  { id: 'other', label: 'Other in use', value: b => b.other,
+    text: 'Files and DLLs shared by programs, counted once, page tables and memory locked by drivers.' },
+  { id: 'modified', label: 'Waiting to be written', value: b => b.modified,
+    text: 'Changes Windows writes to disk before it can reuse this memory. Like Task Manager, Corelume counts it neither in use nor available.' },
   { id: 'cache', label: 'File cache', value: b => b.standby,
     text: 'Recently used files kept in memory to open them faster. Windows gives it to programs as soon as they need it: it is available memory.' },
   { id: 'free', label: 'Free', value: b => b.free, text: 'Not used at all.' },
@@ -721,13 +722,15 @@ let trackedSample = null;
 
 // Series only this page charts: memory in use and available, and paging to disk.
 function recordMem(s) {
-  add('mem-used', s.ram_used);
+  add('mem-used', memInUse(s));
   add('mem-avail', info.ram_total - s.ram_used);
   add('mem-paging', s.paging);
 }
 
 // Hard page reads also bring programs' files in, so they only count against memory when it is short.
 const memShort = avail => avail != null && avail / info.ram_total < 0.1;
+// Task Manager's "in use": the changes waiting to be written to disk are neither in use nor available.
+const memInUse = s => s.ram_used - (s.ram_modified ?? 0);
 const pagingKind = (reads, avail) => (reads == null ? null : reads < 0.5 ? 'none' : memShort(avail) ? 'heat' : 'power');
 
 function buildMemPage() {
@@ -788,7 +791,7 @@ function renderParts(b) {
   // 6 px short of the parts they cover, so the two brackets read as two.
   usedBracket.style.width = `calc(${at(used)} - 6px)`;
   usedBracket.replaceChildren('In use ', el('b', null, memSize(used)));
-  availBracket.style.left = at(used);
+  availBracket.style.left = at(used + b.modified);
   availBracket.style.width = `calc(${at(avail)} - 6px)`;
   availBracket.replaceChildren('Available ', el('b', null, memSize(avail)));
   for (const button of $('mem-parts').children) {
@@ -905,7 +908,7 @@ function renderMemory(s) {
 
   // The four readings.
   const biggest = b && IN_USE.map(id => PARTS.find(p => p.id === id)).reduce((x, y) => (y.value(b) > x.value(b) ? y : x));
-  setKpi(memKpis.used, { sub: `of ${gib(total, 0)} GB`, value: gib(s.ram_used), unit: 'GB', pct: s.ram_used / total * 100, lo: '0', hi: `${gib(total, 0)} GB`,
+  setKpi(memKpis.used, { sub: `of ${gib(total, 0)} GB`, value: gib(memInUse(s)), unit: 'GB', pct: memInUse(s) / total * 100, lo: '0', hi: `${gib(total, 0)} GB`,
     note: biggest ? `${biggest.label} ${memSize(biggest.value(b))}, the largest part` : '', mm: minAvgMax('mem-used', v => gib(v) + ' GB') });
   setKpi(memKpis.avail, { sub: 'free + file cache', value: gib(avail), unit: 'GB', pct: (b ? b.free : avail) / total * 100, extra: b ? b.standby / total * 100 : 0,
     lo: '0', hi: `${gib(total, 0)} GB`, note: b ? `${gib(b.standby)} GB file cache, given back when needed` : '', mm: minAvgMax('mem-avail', v => gib(v) + ' GB') });
@@ -1504,7 +1507,7 @@ function overviewRows(s) {
   const [mt, mv, mw] = memVerdict(s, lastBreakdown, lastMemPrograms);
   const reads = line('mem-paging'), avail = line('mem-avail');
   rows.push({ id: 'memory', name: 'Memory', spec: `${gib(lastBreakdown?.installed || total, 0)} GB`, tone: mt, verdict: mv, why: mw,
-    figs: [reading('In use', gib(s.ram_used), 'GB', s.ram_used / total * 100, `of ${gib(total, 0)} GB`, { tone: memShort(total - s.ram_used) ? 'serious' : '' }),
+    figs: [reading('In use', gib(memInUse(s)), 'GB', memInUse(s) / total * 100, `of ${gib(total, 0)} GB`, { tone: memShort(total - s.ram_used) ? 'serious' : '' }),
       limit ? reading('Committed', gib(s.ram_commit), 'GB', s.ram_commit / limit * 100, `of ${gib(limit)} GB`, { zone: [80, 20], tone: s.ram_commit / limit >= 0.8 ? 'warning' : '' })
         : noReading('Committed', '')],
     strip: { key: 'mem-used', max: total, kind: i => ({ power: 'power', heat: 'heat' })[pagingKind(reads.at(i - line('mem-used').length), avail.at(i - line('mem-used').length))] || '',
@@ -2978,7 +2981,7 @@ function demoSource() {
     const gpuEngines = { ...noEngines };
     for (const p of gpuPrograms) for (const k in gpuEngines) gpuEngines[k] = Math.min(100, gpuEngines[k] + p.engines[k]);
     return {
-      cpu, threads: d.threads, clock_ghz: d.clock, cpu_temp: d.pkg, core_temps: d.temps, ram_used: d.ram,
+      cpu, threads: d.threads, clock_ghz: d.clock, cpu_temp: d.pkg, core_temps: d.temps, ram_used: d.ram, ram_modified: memory.modified,
       core_clocks: d.threads.filter((_, i) => i < 2 * P ? i % 2 === 0 : true)
         .map((v, i) => (i < P ? (v > 20 ? 4800 : 3000) : (v > 20 ? 3500 : 2200)) + rand(-80, 80)),
       cpu_vid: 1.2 + cpu / 600, cpu_power: d.power, cpu_pl1: 125, cpu_pl2: 180, cpu_limit: d.power > 120 ? 'power' : null,

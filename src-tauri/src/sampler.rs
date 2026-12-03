@@ -51,7 +51,10 @@ pub struct Sample {
     pub paging: Option<f32>,
     pub page_file_pct: Option<f32>,
     pub page_file_peak_pct: Option<f32>,
+    /// Total minus available. Task Manager's "in use" also leaves out `ram_modified`, the
+    /// changes waiting to be written to disk.
     pub ram_used: u64,
+    pub ram_modified: Option<u64>,
     pub ram_commit: Option<u64>,
     pub ram_commit_limit: Option<u64>,
     pub ram_cached: Option<u64>,
@@ -183,7 +186,7 @@ pub struct Sampler {
     /// Opened the first time the Memory page is shown.
     mem_counters: Option<memory::Counters>,
     paging: Option<memory::Paging>,
-    /// Opened the first time the Graphics page is shown.
+    /// Opened at start with an NVIDIA card, whose load it gives; else when a page lists programs.
     gpu_use: Option<gpu_use::GpuUse>,
     drive_activity: Option<disk::Activity>,
     /// When the drives were last described, which disk numbers, and what they are.
@@ -225,6 +228,7 @@ impl Sampler {
             gpu_error,
             ram_total: sys.total_memory(),
         };
+        let gpu_use = gpu.is_some().then(gpu_use::GpuUse::new).flatten();
         let sampler = Self {
             sys,
             disks: Disks::new_with_refreshed_list().ok(),
@@ -238,7 +242,7 @@ impl Sampler {
             modules: None,
             mem_counters: None,
             paging: memory::Paging::new(),
-            gpu_use: None,
+            gpu_use,
             drive_activity: disk::Activity::new(),
             drive_info: None,
             disk_bytes: HashMap::new(),
@@ -332,6 +336,10 @@ impl Sampler {
         let drives = self.drive_activity.as_mut().map_or_else(Vec::new, disk::Activity::read);
 
         let Answer { readings: r, disk: disk_now } = self.admin.read(page == "disks");
+        // Task Manager's GPU % is the busiest engine: NVML's load counts the time any work ran,
+        // two or three times more on a quiet desktop.
+        let gpu_use = if self.gpu.is_some() || matches!(page, "gpu" | "overview") { self.gpu_use() } else { None };
+        let gpu_load = gpu_use.as_ref().map(|u| u.2.round() as u32);
         let detail = match page {
             "cpu" => Some(Detail { programs: Some(top(self.processes(), usize::MAX, |p| p.cpu)), ..Detail::default() }),
             "memory" => {
@@ -340,7 +348,7 @@ impl Sampler {
             }
             "network" => Some(Detail { adapters: Some(net::details(&luids)), net_programs: Some(self.net_programs()), ..Detail::default() }),
             "disks" => Some(Detail { drives: Some(self.drive_info(&drives)), disk_programs: self.disk_programs(secs, disk_now), ..Detail::default() }),
-            "gpu" => self.gpu_detail().map(|(procs, engines)| Detail { gpu_programs: Some(procs), gpu_engines: Some(engines), ..Detail::default() }),
+            "gpu" => self.gpu_detail(gpu_use).map(|(procs, engines)| Detail { gpu_programs: Some(procs), gpu_engines: Some(engines), ..Detail::default() }),
             "overview" => {
                 // Each page's verdict needs its detail. Drive health and adapter addresses change
                 // rarely: every 60 s. Programs cost about 35 ms on a busy PC, so on the page that
@@ -350,7 +358,7 @@ impl Sampler {
                 if self.overview_ticks % 3 == 1 {
                     d.programs = Some(top(self.processes(), usize::MAX, |p| p.cpu));
                     (d.memory_programs, d.memory) = self.memory_detail();
-                    if let Some((procs, engines)) = self.gpu_detail() {
+                    if let Some((procs, engines)) = self.gpu_detail(gpu_use) {
                         (d.gpu_programs, d.gpu_engines) = (Some(procs), Some(engines));
                     }
                 }
@@ -367,11 +375,16 @@ impl Sampler {
         }
 
         let commit = memory::commit_and_cache();
-        let (paging, page_file_pct, page_file_peak_pct) = self.paging.as_mut().map_or((None, None, None), memory::Paging::read);
+        let (paging, page_file_pct, page_file_peak_pct, ram_modified) = self.paging.as_mut().map_or((None, None, None, None), memory::Paging::read);
+        let (clock_ghz, load) = self.clock.as_mut().map_or((None, None), Clock::read);
+        // Task Manager's load; the busy time when the counter is missing or misses a thread.
+        let (cpu, threads) = load
+            .filter(|l| l.1.len() == self.sys.cpus().len())
+            .unwrap_or_else(|| (self.sys.global_cpu_usage(), self.sys.cpus().iter().map(|c| c.usage()).collect()));
         Sample {
-            cpu: self.sys.global_cpu_usage(),
-            threads: self.sys.cpus().iter().map(|c| c.usage()).collect(),
-            clock_ghz: self.clock.as_mut().and_then(Clock::ghz),
+            cpu,
+            threads,
+            clock_ghz,
             cpu_temp: r.package,
             core_temps: r.cores,
             core_clocks: r.clocks,
@@ -384,6 +397,7 @@ impl Sampler {
             page_file_pct,
             page_file_peak_pct,
             ram_used: self.sys.used_memory(),
+            ram_modified,
             ram_commit: commit.map(|c| c.0),
             ram_commit_limit: commit.map(|c| c.1),
             ram_cached: commit.map(|c| c.2),
@@ -394,7 +408,7 @@ impl Sampler {
             adapters,
             disks,
             drives,
-            gpu: self.gpu.as_ref().and_then(gpu::Gpu::read),
+            gpu: self.gpu.as_ref().and_then(gpu::Gpu::read).map(|g| gpu::GpuSample { load: gpu_load.or(g.load), ..g }),
             detail,
         }
     }
@@ -436,12 +450,18 @@ impl Sampler {
         (programs, read.map(|(b, _)| b))
     }
 
-    /// The programs using the graphics card, and its engines' loads.
-    fn gpu_detail(&mut self) -> Option<(Vec<GpuProc>, gpu_use::Engines)> {
+    /// The GPU engine counters, collected at most once a tick: a second collect would measure
+    /// next to nothing.
+    fn gpu_use(&mut self) -> Option<(Vec<gpu_use::ProcUse>, gpu_use::Engines, f32)> {
         if self.gpu_use.is_none() {
             self.gpu_use = gpu_use::GpuUse::new();
         }
-        let (procs, engines) = self.gpu_use.as_mut().and_then(gpu_use::GpuUse::read)?;
+        self.gpu_use.as_mut().and_then(gpu_use::GpuUse::read)
+    }
+
+    /// The programs using the graphics card, and its engines' loads.
+    fn gpu_detail(&mut self, read: Option<(Vec<gpu_use::ProcUse>, gpu_use::Engines, f32)>) -> Option<(Vec<GpuProc>, gpu_use::Engines)> {
+        let (procs, engines, _) = read?;
         Some((self.gpu_programs(procs), engines))
     }
 

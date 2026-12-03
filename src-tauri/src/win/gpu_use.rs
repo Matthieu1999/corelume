@@ -76,8 +76,9 @@ impl GpuUse {
         Some(gpu)
     }
 
-    /// Each process on the graphics card, and the card's own engine loads.
-    pub fn read(&mut self) -> Option<(Vec<ProcUse>, Engines)> {
+    /// Each process on the graphics card, the card's own engine loads, and its busiest engine
+    /// of any kind: Task Manager's GPU %.
+    pub fn read(&mut self) -> Option<(Vec<ProcUse>, Engines, f32)> {
         if unsafe { PdhCollectQueryData(self.query) } != 0 {
             return None;
         }
@@ -139,7 +140,7 @@ fn parse(name: &str) -> Option<(u32, &str, &str, &str)> {
 /// integrated GPU or a virtual display adapter.
 // shortcut: with two graphics cards this may pick another one than NVML's first; match the
 // adapter LUID through DXGI before supporting several cards.
-fn aggregate(engines: &[(String, f64)], memory: &[(String, f64)]) -> (Vec<ProcUse>, Engines) {
+fn aggregate(engines: &[(String, f64)], memory: &[(String, f64)]) -> (Vec<ProcUse>, Engines, f32) {
     let mut by_luid: HashMap<&str, f64> = HashMap::new();
     for (name, v) in memory {
         if let Some((_, luid, _, _)) = parse(name) {
@@ -147,7 +148,7 @@ fn aggregate(engines: &[(String, f64)], memory: &[(String, f64)]) -> (Vec<ProcUs
         }
     }
     let Some(card) = by_luid.into_iter().max_by(|a, b| a.1.total_cmp(&b.1)).map(|(luid, _)| luid) else {
-        return (Vec::new(), Engines::default());
+        return (Vec::new(), Engines::default(), 0.0);
     };
     let mut per_pid: HashMap<u32, (Engines, u64)> = HashMap::new();
     // An engine's load is the sum over the processes using it; a kind's load is its busiest engine.
@@ -157,11 +158,13 @@ fn aggregate(engines: &[(String, f64)], memory: &[(String, f64)]) -> (Vec<ProcUs
         if luid != card {
             continue;
         }
+        // Every engine counts for the busiest one, the kinds the page does not show too.
+        per_engine.entry(engine).or_insert((kind, 0.0)).1 += v;
         if let Some(field) = per_pid.entry(pid).or_default().0.field(kind) {
             *field = field.max(*v as f32);
-            per_engine.entry(engine).or_insert((kind, 0.0)).1 += v;
         }
     }
+    let busiest = per_engine.values().map(|e| e.1.min(100.0) as f32).fold(0.0, f32::max);
     let mut total = Engines::default();
     for (kind, sum) in per_engine.into_values() {
         if let Some(field) = total.field(kind) {
@@ -173,7 +176,7 @@ fn aggregate(engines: &[(String, f64)], memory: &[(String, f64)]) -> (Vec<ProcUs
             per_pid.entry(pid).or_default().1 += *v as u64;
         }
     }
-    (per_pid.into_iter().map(|(pid, (e, mem))| (pid, e, mem)).collect(), total)
+    (per_pid.into_iter().map(|(pid, (e, mem))| (pid, e, mem)).collect(), total, busiest)
 }
 
 #[cfg(test)]
@@ -200,13 +203,15 @@ mod tests {
             s(&format!("pid_10_{card}_eng_0_engtype_3D"), 30.0),
             s(&format!("pid_11_{card}_eng_0_engtype_3D"), 20.0),
             s(&format!("pid_11_{card}_eng_2_engtype_VideoDecode"), 18.0),
-            s(&format!("pid_11_{card}_eng_9_engtype_Security"), 50.0),
+            s(&format!("pid_11_{card}_eng_9_engtype_Security"), 30.0),
+            s(&format!("pid_10_{card}_eng_9_engtype_Security"), 25.0),
             s(&format!("pid_12_{igpu}_eng_0_engtype_3D"), 90.0),
         ];
         let memory = [s(&format!("pid_10_{card}"), 3e9), s(&format!("pid_11_{card}"), 4e8), s(&format!("pid_12_{igpu}"), 1e6)];
-        let (mut procs, total) = aggregate(&engines, &memory);
+        let (mut procs, total, busiest) = aggregate(&engines, &memory);
         procs.sort_by_key(|p| p.0);
         assert_eq!(total, Engines { d3: 50.0, decode: 18.0, ..Engines::default() });
+        assert_eq!(busiest, 55.0, "the security engine is the busiest, though the page does not show it");
         assert_eq!(procs.len(), 2, "the integrated GPU's process is left out");
         assert_eq!((procs[0].0, procs[0].1.d3, procs[0].2), (10, 30.0, 3_000_000_000));
         assert_eq!((procs[1].0, procs[1].1.decode), (11, 18.0));
