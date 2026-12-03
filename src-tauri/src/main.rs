@@ -16,7 +16,7 @@ use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, RunEvent, State, Theme, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent, Wry,
 };
 use tauri_plugin_window_state::StateFlags;
-use win::{tasks, update};
+use win::{sensors, tasks, update};
 
 /// 2 minutes at 1 Hz, kept while the window is closed so reopening shows it at once.
 const HISTORY: usize = 120;
@@ -263,7 +263,7 @@ struct TrayAutostart(CheckMenuItem<Wry>);
 #[derive(Serialize)]
 struct Autostart {
     enabled: bool,
-    /// Creating or deleting the elevated logon task needs admin.
+    /// Only the installed copy starts with Windows.
     allowed: bool,
 }
 
@@ -422,7 +422,7 @@ fn place_widgets(app: AppHandle, window: WebviewWindow, shared: State<Shared>, w
 
 #[tauri::command]
 fn get_autostart() -> Autostart {
-    Autostart { enabled: tasks::exists(tasks::LOGON_TASK), allowed: tasks::is_elevated() }
+    Autostart { enabled: tasks::autostart(), allowed: tasks::is_installed() }
 }
 
 #[tauri::command]
@@ -449,10 +449,8 @@ async fn install_update(app: AppHandle) -> Result<(), String> {
 }
 
 fn toggle_autostart(enabled: bool) {
-    if enabled {
-        let _ = tasks::create(tasks::LOGON_TASK);
-    } else {
-        tasks::remove(tasks::LOGON_TASK);
+    if let Err(e) = tasks::set_autostart(enabled) {
+        eprintln!("autostart: {e}");
     }
 }
 
@@ -656,16 +654,7 @@ fn set_owner_and_level(window: &WebviewWindow, owner: Option<windows_sys::Win32:
 
 fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "Open Corelume", true, None::<&str>)?;
-    // Creating or deleting the elevated logon task needs admin, which Corelume has when
-    // it was started by its tasks.
-    let autostart = CheckMenuItem::with_id(
-        app,
-        "autostart",
-        "Start with Windows",
-        tasks::is_elevated(),
-        tasks::exists(tasks::LOGON_TASK),
-        None::<&str>,
-    )?;
+    let autostart = CheckMenuItem::with_id(app, "autostart", "Start with Windows", tasks::is_installed(), tasks::autostart(), None::<&str>)?;
     app.manage(TrayAutostart(autostart.clone()));
     let quit = MenuItem::with_id(app, "quit", "Quit Corelume", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &autostart, &PredefinedMenuItem::separator(app)?, &quit])?;
@@ -678,8 +667,8 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
             "open" => show_main(app),
             "autostart" => {
                 toggle_autostart(autostart.is_checked().unwrap_or(false));
-                // Show what Task Scheduler really holds, whatever happened.
-                let _ = autostart.set_checked(tasks::exists(tasks::LOGON_TASK));
+                // Show what the Run key really holds, whatever happened.
+                let _ = autostart.set_checked(tasks::autostart());
             }
             "quit" => app.exit(0),
             _ => {}
@@ -696,7 +685,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
 fn main() {
     // WebView2 lets environment variables replace the browser it starts and the folder it
     // uses (Microsoft docs, CreateCoreWebView2EnvironmentWithOptions). Any program running
-    // as the user can set them, and Corelume runs elevated: drop them before any WebView.
+    // as the user can set them, and Corelume may run elevated: drop them before any WebView.
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().to_ascii_uppercase().starts_with("WEBVIEW2_") {
             // SAFETY: first thing in main, before any other thread exists.
@@ -708,19 +697,18 @@ fn main() {
 
     // Called elevated by the installer and uninstaller.
     if has("--install-tasks") {
-        let result = tasks::create(tasks::OPEN_TASK).and_then(|_| tasks::create(tasks::LOGON_TASK));
-        std::process::exit(if result.is_ok() { 0 } else { 1 });
+        std::process::exit(if tasks::install().is_ok() { 0 } else { 1 });
     }
     if has("--remove-tasks") {
-        tasks::remove(tasks::LOGON_TASK);
-        tasks::remove(tasks::OPEN_TASK);
+        tasks::uninstall();
         return;
     }
-    // A plain launch (Start menu) without admin hands over to the elevated "open" task.
+    // Run elevated by the sensor task; never opens a window.
+    if has(sensors::SENSORS_ARG) {
+        sensors::serve();
+        return;
+    }
     let autostart = has(tasks::AUTOSTART_ARG);
-    if !autostart && !has(tasks::FROM_TASK_ARG) && !tasks::is_elevated() && tasks::exists(tasks::OPEN_TASK) && tasks::run(tasks::OPEN_TASK) {
-        return;
-    }
 
     tauri::Builder::default()
         // First, so a second copy hands over before anything else starts.
@@ -764,7 +752,6 @@ fn main() {
             let (mut sampler, mut info) = Sampler::new()?;
             sampler.remember_links(config_file(app.handle(), "links.json"));
             info.version = app.package_info().version.to_string();
-            info.elevated = tasks::is_elevated();
             let settings = load_settings(app.handle());
             app.manage(Shared {
                 info,

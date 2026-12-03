@@ -1,19 +1,20 @@
 //! Gathers every source into one `Sample` per tick, plus the static `Info` sent once.
 
-use crate::win::{clock::Clock, cpu_temp, disk, gpu, gpu_use, memory, net, topology};
+use crate::win::{clock::Clock, cpu_temp, disk, gpu, gpu_use, memory, net, sensors::{Admin, Answer}, topology};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use sysinfo::{DiskKind, DiskRefreshKind, Disks, ProcessRefreshKind, ProcessesToUpdate, System};
 
 /// What does not change while Corelume runs. Each `*_error` says why a source is missing.
 #[derive(Serialize, Clone)]
 pub struct Info {
-    /// Filled in by main: the app version and whether it runs as administrator.
+    /// Filled in by main.
     pub version: String,
-    pub elevated: bool,
+    /// Whether the readings that need admin come: from the sensor helper, or from Corelume
+    /// itself when it runs elevated.
+    pub admin: bool,
     pub cpu_name: String,
     pub cores: Vec<topology::Core>,
     pub tjmax: Option<u32>,
@@ -45,7 +46,7 @@ pub struct Sample {
     pub cpu_power: Option<f32>,
     pub cpu_pl1: Option<f32>,
     pub cpu_pl2: Option<f32>,
-    pub cpu_limit: Option<&'static str>,
+    pub cpu_limit: Option<cpu_temp::Limit>,
     /// Hard page reads per second, and the page file's use and peak use in %.
     pub paging: Option<f32>,
     pub page_file_pct: Option<f32>,
@@ -172,7 +173,7 @@ pub struct Sampler {
     sys: System,
     disks: Option<Disks>,
     clock: Option<Clock>,
-    readings: Option<Arc<Mutex<cpu_temp::Readings>>>,
+    admin: Admin,
     gpu: Option<gpu::Gpu>,
     net_prev: HashMap<u64, net::Counter>,
     at: Instant,
@@ -203,17 +204,14 @@ impl Sampler {
         sys.refresh_cpu_all();
         sys.refresh_memory();
         let cores = topology::cores();
-        let (readings, rated, temp_error) = match cpu_temp::start(&cores) {
-            Ok((r, rated)) => (Some(r), Some(rated), None),
-            Err(e) => (None, None, Some(e)),
-        };
+        let (admin, rated, temp_error) = Admin::open(&cores);
         let (gpu, gpu_name, vram_total, gpu_rated, gpu_error) = match gpu::Gpu::open() {
             Ok((g, name, vram, rated)) => (Some(g), Some(name), Some(vram), Some(rated), None),
             Err(e) => (None, None, None, None, Some(e)),
         };
         let info = Info {
             version: String::new(),
-            elevated: false,
+            admin: admin.available(),
             cpu_name: clean_cpu_name(sys.cpus().first().map_or("", |c| c.brand())),
             cores,
             tjmax: rated.as_ref().map(|r| r.tjmax),
@@ -231,7 +229,7 @@ impl Sampler {
             sys,
             disks: Disks::new_with_refreshed_list().ok(),
             clock: Clock::new(),
-            readings,
+            admin,
             gpu,
             net_prev: net::counters(),
             at: Instant::now(),
@@ -333,6 +331,7 @@ impl Sampler {
         disks.sort_by(|a, b| a.mount.cmp(&b.mount));
         let drives = self.drive_activity.as_mut().map_or_else(Vec::new, disk::Activity::read);
 
+        let Answer { readings: r, disk: disk_now } = self.admin.read(page == "disks");
         let detail = match page {
             "cpu" => Some(Detail { programs: Some(top(self.processes(), usize::MAX, |p| p.cpu)), ..Detail::default() }),
             "memory" => {
@@ -340,7 +339,7 @@ impl Sampler {
                 Some(Detail { memory_programs, memory, modules: Some(self.modules.get_or_insert_with(memory::modules).clone()), ..Detail::default() })
             }
             "network" => Some(Detail { adapters: Some(net::details(&luids)), net_programs: Some(self.net_programs()), ..Detail::default() }),
-            "disks" => Some(Detail { drives: Some(self.drive_info(&drives)), disk_programs: self.disk_programs(secs), ..Detail::default() }),
+            "disks" => Some(Detail { drives: Some(self.drive_info(&drives)), disk_programs: self.disk_programs(secs, disk_now), ..Detail::default() }),
             "gpu" => self.gpu_detail().map(|(procs, engines)| Detail { gpu_programs: Some(procs), gpu_engines: Some(engines), ..Detail::default() }),
             "overview" => {
                 // Each page's verdict needs its detail. Drive health and adapter addresses change
@@ -367,7 +366,6 @@ impl Sampler {
             self.disk_bytes.clear();
         }
 
-        let r = self.readings.as_ref().and_then(|t| t.lock().ok().map(|t| t.clone())).unwrap_or_default();
         let commit = memory::commit_and_cache();
         let (paging, page_file_pct, page_file_peak_pct) = self.paging.as_mut().map_or((None, None, None), memory::Paging::read);
         Sample {
@@ -472,8 +470,8 @@ impl Sampler {
     /// Each program's drive reads and writes since the last tick, in bytes per second, all
     /// drives together: Windows does not split them by drive. None without admin, and on the
     /// first tick on the page, which only sets the starting point.
-    fn disk_programs(&mut self, secs: f64) -> Option<Vec<IoProc>> {
-        let now = disk::process_disk_bytes()?;
+    fn disk_programs(&mut self, secs: f64, now: Option<HashMap<u32, (u64, u64)>>) -> Option<Vec<IoProc>> {
+        let now = now?;
         let prev = std::mem::replace(&mut self.disk_bytes, now);
         if prev.is_empty() {
             return None;
@@ -656,7 +654,7 @@ mod tests {
                 dp.sort_by_key(|p| std::cmp::Reverse(p.read + p.write));
                 println!("{} disk programs: {:?}", dp.len(), dp.iter().take(6).map(|p| (&p.name, p.read, p.write)).collect::<Vec<_>>());
             }
-            None => println!("disk programs need admin (elevated: {})", crate::win::tasks::is_elevated()),
+            None => println!("disk programs need admin (admin readings: {})", info.admin),
         }
         assert!(!info.cores.is_empty());
         assert_eq!(s.threads.len(), info.cores.iter().map(|c| c.threads.len()).sum::<usize>());

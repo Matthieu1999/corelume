@@ -3,6 +3,7 @@
 //! and spikes/cpu-power (see PLAN.md).
 
 use super::topology::Core;
+use serde::{Deserialize, Serialize};
 use std::ffi::c_void;
 use std::os::windows::ffi::OsStrExt;
 use std::sync::{Arc, Mutex};
@@ -31,7 +32,9 @@ const IA32_MPERF: u64 = 0xE7;
 const IA32_APERF: u64 = 0xE8;
 const IA32_PERF_STATUS: u64 = 0x198;
 
-#[derive(Clone, Default)]
+/// Crosses the sensor helper's pipe (see sensors.rs).
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Readings {
     pub package: Option<f32>,
     /// One entry per physical core, in topology order.
@@ -41,15 +44,24 @@ pub struct Readings {
     /// Enabled long-duration (PL1) and short-duration (PL2) power limits, in watts.
     pub pl1: Option<f32>,
     pub pl2: Option<f32>,
-    /// Why the CPU runs below the speed Windows asked for, right now: "heat" or "power".
-    pub limit: Option<&'static str>,
+    /// Why the CPU runs below the speed Windows asked for, right now.
+    pub limit: Option<Limit>,
     /// Average clock of each physical core while it was busy over the last second, in MHz.
     pub clocks: Vec<Option<f32>>,
     /// Highest core voltage requested (VID) across cores, in volts.
     pub vid: Option<f32>,
 }
 
+/// "heat" or "power" for the page.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Limit {
+    Heat,
+    Power,
+}
+
 /// What the MSRs say once: thermal limit and rated clocks.
+#[derive(Serialize, Deserialize)]
 pub struct Rated {
     pub tjmax: u32,
     pub base_mhz: Option<u32>,
@@ -144,11 +156,11 @@ fn limit_watts(half: u64, unit: f32) -> Option<f32> {
 }
 
 /// IA32_PACKAGE_THERM_STATUS: bit 0 = at the thermal limit now, bit 10 = held back by a power limit now.
-fn limit_reason(status: u64) -> Option<&'static str> {
+fn limit_reason(status: u64) -> Option<Limit> {
     if status & 1 == 1 {
-        Some("heat")
+        Some(Limit::Heat)
     } else if status >> 10 & 1 == 1 {
-        Some("power")
+        Some(Limit::Power)
     } else {
         None
     }
@@ -255,7 +267,7 @@ pub fn start(cores: &[Core]) -> Result<(Arc<Mutex<Readings>>, Rated), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{busy_mhz, decode, e_core_max, limit_reason, limit_watts, watts};
+    use super::{Limit, busy_mhz, decode, e_core_max, limit_reason, limit_watts, watts};
 
     #[test]
     fn busy_clock_from_aperf_mperf() {
@@ -275,8 +287,8 @@ mod tests {
         assert_eq!(limit_watts(msr, 0.125), Some(125.0));
         assert_eq!(limit_watts(msr >> 32, 0.125), Some(253.0));
         assert_eq!(limit_watts(1000, 0.125), None);
-        assert_eq!(limit_reason(1 | 1 << 10), Some("heat"));
-        assert_eq!(limit_reason(1 << 10 | 1 << 11), Some("power"));
+        assert_eq!(limit_reason(1 | 1 << 10), Some(Limit::Heat));
+        assert_eq!(limit_reason(1 << 10 | 1 << 11), Some(Limit::Power));
         assert_eq!(limit_reason(1 << 11), None);
     }
 
