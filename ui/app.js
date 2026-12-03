@@ -2528,10 +2528,10 @@ function editable(node, i, ctx) {
   });
 }
 
-// Drag: the widget follows the pointer; when it passes over another, it takes that one's place
-// in the order (before it on its left half, after it on its right half) and the others are laid
-// out again around a dashed slot, as the desktop will show them. Saved on release. A press that
-// does not move is a click: it only focuses the widget.
+// Drag: the widget follows the pointer and takes the place in the order that lands it nearest
+// to where it is held, whatever its size and wherever it was grabbed; the others are laid out
+// again around a dashed slot, as the desktop will show them. Saved on release. A press that does
+// not move is a click: it only focuses the widget.
 function dragWidget(e, node, i) {
   if (e.button !== 0 || e.target.closest('.wd-tools')) return;
   e.preventDefault();
@@ -2565,15 +2565,21 @@ function dragWidget(e, node, i) {
       node.classList.add('dragging');
       lay();
     }
-    node.style.left = x0 + dx + 'px';
-    node.style.top = y0 + dy + 'px';
-    const r = block.getBoundingClientRect(), px = (ev.clientX - r.left) / k, py = (ev.clientY - r.top) / k;
-    const over = order.find(n => n !== i && px >= boxes[n][0] && px < boxes[n][0] + boxes[n][2] && py >= boxes[n][1] && py < boxes[n][1] + boxes[n][3]);
-    if (over == null) return;
-    const rest = order.filter(n => n !== i), at = rest.indexOf(over) + (px > boxes[over][0] + boxes[over][2] / 2 ? 1 : 0);
-    const next = [...rest.slice(0, at), i, ...rest.slice(at)];
-    if (next.join() !== order.join()) {
-      order = next;
+    const [x, y] = [x0 + dx, y0 + dy];
+    node.style.left = x + 'px';
+    node.style.top = y + 'px';
+    // Every place in the order, packed as the desktop would: the one whose spot is nearest wins.
+    // It must beat the current spot by a quarter unit, so two near-equal places do not flicker.
+    const rest = order.filter(n => n !== i);
+    let best = order, nearest = Math.hypot(boxes[i][0] - x, boxes[i][1] - y) - step / 4;
+    for (let p = 0; p <= rest.length; p++) {
+      const trial = [...rest.slice(0, p), i, ...rest.slice(p)];
+      const b = packWidgets(trial.map(n => list[n]), settings.layout, settings.align).boxes[p];
+      const d = Math.hypot(b.x * step - x, b.y * step - y);
+      if (d < nearest) [best, nearest] = [trial, d];
+    }
+    if (best !== order) {
+      order = best;
       lay();
     }
   };

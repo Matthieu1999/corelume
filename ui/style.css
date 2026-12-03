@@ -865,7 +865,8 @@ html.desktop #desktop-block { display: block; }
 .wp-add:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 /* The editor: the block exactly as the desktop shows it, scaled down only when it does not fit. */
-.wp-editor { position: relative; overflow: hidden; }
+/* Visible overflow: a widget dragged past the edge stays whole. */
+.wp-editor { position: relative; }
 .wp-editor[hidden] { display: none; }
 .wp-editor .wd-block { transform-origin: 0 0; }
 .wp-editor .wd { cursor: grab; touch-action: none; }
@@ -886,10 +887,13 @@ html.desktop #desktop-block { display: block; }
 .wp-menu .row { padding-top: 10px; }
 .wp-menu select { max-width: 60%; }
 
-.wp-dialog { width: min(1180px, 94vw); max-height: 88vh; padding: 0; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); color: var(--ink-1); box-shadow: 0 24px 60px var(--shadow); }
+/* Held near the top, not centred: its title and tabs stay put whatever each tab holds, and
+   only the gallery scrolls. */
+.wp-dialog { width: min(1180px, 94vw); max-height: 86vh; margin: 7vh auto auto; padding: 0; overflow: hidden; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); color: var(--ink-1); box-shadow: 0 24px 60px var(--shadow); }
+.wp-dialog[open] { display: flex; flex-direction: column; }
 .wp-dialog::backdrop { background: rgba(0, 0, 0, 0.55); }
-.wp-dialog-body { display: flex; flex-direction: column; gap: 14px; padding: 16px 20px 20px; }
-.wp-gallery { display: flex; flex-wrap: wrap; gap: 20px 16px; align-items: flex-end; }
+.wp-dialog-body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 14px; padding: 16px 20px 20px; }
+.wp-gallery { min-height: 0; overflow: auto; display: flex; flex-wrap: wrap; gap: 20px 16px; align-items: flex-end; align-content: flex-start; }
 .wp-item { display: flex; flex-direction: column; gap: 8px; }
 .wp-item > .wd { position: relative; }
 .wp-item-cap { display: flex; align-items: center; gap: 8px; font-size: 12px; }
