@@ -7,13 +7,21 @@ on one dashboard, plus small widgets pinned to your desktop.
 
 ## What it shows
 
-- **Processor**: load per core, temperatures, power, and whether it is held back by its
-  power limit or by heat.
-- **Graphics card**: load, temperature, power, clocks, video memory.
-- **Memory**: where all of it goes, including what Task Manager leaves out (compressed
-  memory, Windows itself, drivers).
-- **Disks**: read and write speed, free space.
-- **Network**: download and upload, per adapter.
+Each page opens with one sentence on what its component is doing and whether anything holds
+it back, coloured only when something needs a look.
+
+- **Overview**: one row per component with that sentence, two figures and the last 2 minutes;
+  the busiest programs; and the readings you choose to add.
+- **Processor**: load, clock and temperature per core, power, and whether it is held back by
+  its power limit or by heat, and for how long. Every program, sortable.
+- **Graphics card**: what it is doing (gaming, video, compute), load, temperature against its
+  limit, power, clocks, video memory, and what held it back. The programs using it.
+- **Memory**: whether you are short of memory, and where all of it goes, including what Task
+  Manager leaves out (compressed memory, Windows itself, drivers). Programs that keep growing.
+- **Disks**: each drive with its model, type and Windows' health status, how busy it is, and
+  its free space drawn to scale. Which programs read and write the drives.
+- **Network**: the path from this PC to the router, errors and dropped packets, a link
+  running slower than usual, and the programs holding connections.
 - **Desktop widgets** that stay behind your windows, in a light, dark or system theme.
 
 ## Requirements
@@ -35,7 +43,7 @@ The installer also:
 - installs the [PawnIO](https://github.com/namazso/PawnIO) driver if it is missing. Corelume uses it to read
   CPU temperatures and power, and only reads.
 - lets Corelume start with administrator rights without asking you each time (it needs
-  them to read the CPU sensors), and starts it with Windows. You can turn that off in
+  them to read the CPU sensors and which programs use the drives), and starts it with Windows. You can turn that off in
   Corelume's **Settings**.
 
 Closing the window keeps Corelume running next to the clock. To quit, right-click its icon
@@ -58,7 +66,8 @@ Either way, it replaces the old version and keeps your settings.
 
 ## Resource use
 
-Measured with version 1.0.0. Memory counts Corelume and the Microsoft Edge WebView2
+Measured with version 1.0.0. Since 1.1.0, the Overview also reads the running programs every
+3 seconds while it is open, which these figures do not include yet. Memory counts Corelume and the Microsoft Edge WebView2
 processes that draw its window and widgets (Task Manager can list them apart from
 Corelume, under **WebView2 Manager**). Processor is the share of the whole processor.
 
