@@ -34,7 +34,8 @@ const WIDGETS_WINDOW: &str = "widgets";
 /// Widget kinds and the sizes each comes in (ui/app.js WIDGET_KINDS).
 const WIDGET_KINDS: [(&str, &[&str]); 6] =
     [("card", &["m", "l"]), ("reading", &["s", "m"]), ("health", &["w"]), ("cores", &["l"]), ("drives", &["m", "l"]), ("gaming", &["w"])];
-const MAX_WIDGETS: usize = 12;
+/// No limit for the user: only a guard against a damaged settings file, far past what a screen holds.
+const MAX_WIDGETS: usize = 500;
 /// Logical pixels kept between the block and the screen edges.
 const SCREEN_MARGIN: f64 = 16.0;
 const THEMES: [&str; 3] = ["system", "light", "dark"];
@@ -703,7 +704,7 @@ mod tests {
         let s = serde_json::from_str::<Settings>(json).unwrap().clean();
         assert_eq!(s.widgets, [Widget::new("card", "gpu", "l"), Widget::new("reading", "net-up", "s"), Widget::new("health", "", "w"), Widget::new("drives", "", "l")]);
         assert_eq!(s.opacity, 40);
-        let many = format!(r#"{{"widgets":[{}]}}"#, vec![r#"{"kind":"health","size":"w"}"#; 20].join(","));
+        let many = format!(r#"{{"widgets":[{}]}}"#, vec![r#"{"kind":"reading","of":"cpu-load","size":"s"}"#; 600].join(","));
         assert_eq!(serde_json::from_str::<Settings>(&many).unwrap().clean().widgets.len(), MAX_WIDGETS);
     }
 

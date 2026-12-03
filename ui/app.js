@@ -1939,7 +1939,8 @@ function go(name) {
   window.scrollTo(0, 0); // a page opens at its top, not at the last page's scroll
   document.querySelectorAll('.tabs a').forEach(a => a.setAttribute('aria-current', a.hash === '#' + page ? 'page' : 'false'));
   // The sampler adds the page's extra data (processes, modules, adapter details) only while it is open.
-  ovView.adding = wpView.adding = false;
+  ovView.adding = false;
+  closeWidgetOverlays();
   if (tauri) invoke('set_page', { page: ['overview', 'cpu', 'gpu', 'memory', 'disks', 'network'].includes(page) ? page : '' });
   if (page === 'widgets') listScreens().catch(e => console.error(e));
   if (last) render(last);
@@ -2056,7 +2057,7 @@ async function listScreens() {
 // The desktop window loads this page too, shows only the block and reuses the Overview's
 // readings and verdicts. It never reports a page to the sampler, so it never adds detail.
 const DESKTOP = new URLSearchParams(location.search).has('desktop');
-const UNIT = 128, GAP = 8, MAX_WIDGETS = 12;
+const UNIT = 128, GAP = 8;
 // Kinds and their sizes, as main.rs WIDGET_KINDS. A size is units wide by units high.
 const WIDGET_KINDS = {
   card: { name: 'card', sizes: ['m', 'l'], hint: 'What the component is doing, its two lead figures and, large, its last 2 minutes.' },
@@ -2397,193 +2398,227 @@ function renderDesktop(s) {
 
 // ----- the Widgets page -----
 
-// The selected widget, the Add gallery and its tab, the list a preset replaced, the screens,
-// and the widgets on the page (preview, list, gallery), all filled each second.
-const wpView = { selected: 0, adding: false, comp: 'cpu', undo: null, screens: [], key: null, items: [], blockSize: [0, 0], focus: null };
+// The page's state: the list a preset replaced, the screens, the editor's widgets and boxes and
+// scale, the widget to focus after a rebuild, the widget whose menu is open, the Add dialog's
+// tab and last addition, and every widget drawn on the page, all filled each second.
+const wpView = { undo: null, screens: [], key: null, editor: [], boxes: [], blockSize: [0, 0], scale: 1, focus: null, menu: null, dragging: false,
+  comp: 'cpu', added: '', galleryKey: null, items: [], gallery: [], readings: [] };
+const capital = t => t.replace(/^./, c => c.toUpperCase());
 
 function renderWidgets(s) {
   const ctx = widgetContext(s);
+  wpView.readings = ctx.readings;
   buildWidgetsPage(ctx);
-  for (const node of wpView.items) node.update(ctx);
+  buildGallery(ctx);
+  for (const node of [...wpView.items, ...wpView.gallery]) node.update(ctx);
   placePreview();
 }
 
+const currentScreen = () => wpView.screens.find(x => x.name === settings.screen) || wpView.screens.find(x => x.label.endsWith('(main)'))
+  || { label: 'Screen', width: 1920, height: 1032 };
+
 function buildWidgetsPage(ctx) {
   const list = settings.widgets;
-  wpView.selected = clamp(wpView.selected, 0, Math.max(0, list.length - 1));
   const key = JSON.stringify([list, settings.layout, settings.align, settings.show_widgets, settings.screen, settings.row, settings.col,
-    wpView.selected, wpView.adding && wpView.comp, !!wpView.undo, wpView.screens.length]);
-  if (key === wpView.key) return;
+    !!wpView.undo, wpView.screens.length]);
+  // Not under a drag: it would take the widget from under the pointer. The drop rebuilds.
+  if (key === wpView.key || wpView.dragging) return;
   wpView.key = key;
 
-  // The status line: how many, where, or why none shows.
-  const n = list.length;
-  const screen = (wpView.screens.find(x => x.name === settings.screen)?.label || 'the main screen').split(' · ')[0];
+  // The editor: the block as the desktop shows it, each widget with its tools.
+  const laid = layBlock($('wp-editor-block'), list);
+  Object.assign(wpView, { editor: laid.items, boxes: laid.boxes, blockSize: laid.size });
+  laid.items.forEach((node, i) => editable(node, i, ctx));
+  fitEditor(laid.size);
+  $('wp-empty').hidden = list.length > 0;
+  $('wp-editor').hidden = !list.length;
+  $('wp-undo').hidden = !wpView.undo;
+
+  // The preview of the screen, dimmed while the widgets are hidden.
+  const preview = layBlock($('wp-block'), list);
+  $('wp-screen').classList.toggle('off', !settings.show_widgets);
+  wpView.items = [...laid.items, ...preview.items];
+
+  // The status line: how many and where, why none shows, or that the block is too big.
+  const n = list.length, screen = currentScreen(), name = screen.label.split(' · ')[0];
+  const [w, h] = laid.size;
   const where = `${ROWS[settings.row]} ${COLS[settings.col]}, ${LAYOUT_NAMES[settings.layout]}`;
-  const [tone, verdict, why] = !n ? ['normal', 'No widgets yet', 'Start from a preset below, or add one.']
+  const [tone, verdict, why] = !n ? ['normal', 'No widgets yet', 'Start from a preset, or add one.']
     : !settings.show_widgets ? ['power', 'Hidden from the desktop', `Your ${n === 1 ? 'widget is' : n + ' widgets are'} kept. Switch them back on to show them.`]
-      : ['normal', `${n === 1 ? '1 widget' : n + ' widgets'} on ${screen}`, `${where}. They stay under your windows.`];
+      : w > screen.width - 32 || h > screen.height - 32 ? ['full', `Too big for ${name}`,
+        `The block is ${w} × ${h} px and the screen ${Math.round(screen.width)} × ${Math.round(screen.height)}: part of it is off the screen. Try another width, or remove some.`]
+        : ['normal', `${n === 1 ? '1 widget' : n + ' widgets'} on ${name}`, `${where}. They stay under your windows.`];
   $('wp-status').className = 'status ' + tone;
   text('wp-verdict', verdict);
   text('wp-why', why);
-  $('wp-undo').hidden = !wpView.undo;
 
-  // Preview, at the screen's scale; a click selects.
-  const laid = layBlock($('wp-block'), list);
-  wpView.blockSize = laid.size;
-  $('wp-screen').classList.toggle('off', !settings.show_widgets);
-  laid.items.forEach((node, i) => {
-    node.classList.toggle('selected', i === wpView.selected);
-    node.addEventListener('click', e => { e.stopPropagation(); selectWidget(i); });
-  });
-
-  // Your widgets, at their real size, with a handle to move them and × to remove them.
-  const slots = list.map((w, i) => widgetSlot(w, i, ctx));
-  $('wp-slots').replaceChildren(...slots.map(x => x.slot));
-  $('wp-empty').hidden = n > 0;
-  $('wp-mine').hidden = !n;
-  renderWidgetOptions(ctx);
-  // Rebuilt slots lose the keyboard focus: give it back to the moved or selected one.
-  if (wpView.focus) {
-    slots[wpView.focus.i]?.[wpView.focus.part].focus();
+  // A rebuild replaces the widgets: give the focus and the open menu back to theirs.
+  if (wpView.focus != null) {
+    laid.items[wpView.focus]?.focus();
     wpView.focus = null;
   }
-
-  // The Add gallery, under its tab.
-  const gallery = [];
-  $('wp-gallery-card').hidden = !wpView.adding;
-  $('wp-add').setAttribute('aria-expanded', wpView.adding);
-  if (wpView.adding) {
-    $('wp-tabs').replaceChildren(...[...COMPONENTS, ['several', 'Several']].map(([id, name]) => {
-      const b = el('button', null, name);
-      b.type = 'button';
-      b.setAttribute('role', 'tab');
-      b.setAttribute('aria-selected', wpView.comp === id);
-      b.addEventListener('click', () => { wpView.comp = id; rerender(); });
-      return b;
-    }));
-    const full = n >= MAX_WIDGETS;
-    text('wp-gallery-sub', full ? `${MAX_WIDGETS} widgets at most: remove one to add another` : 'At their real size, with live readings');
-    $('wp-gallery').replaceChildren(...GALLERY[wpView.comp].map(widgetOf).map(w => {
-      const item = el('div', 'wp-item'), node = makeWidget(w), cap = el('div', 'wp-item-cap');
-      const added = list.some(x => sameWidget(x, w));
-      const add = el('button', 'action', added ? 'Added' : 'Add');
-      add.type = 'button';
-      add.disabled = added || full;
-      add.setAttribute('aria-label', `Add the ${SIZE_NAMES[w.size].toLowerCase()} ${widgetName(w, ctx.readings)}`);
-      add.addEventListener('click', () => {
-        settings.widgets = [...settings.widgets, w];
-        wpView.selected = settings.widgets.length - 1;
-        wpView.undo = null;
-        save();
-      });
-      cap.append(el('span', 'wp-size', w.size.toUpperCase()), el('b', null, WIDGET_KINDS[w.kind].name.replace(/^./, c => c.toUpperCase())),
-        el('span', 'sub', BLURBS[`${w.kind}-${w.size}`]), add);
-      item.append(node, cap);
-      gallery.push(node);
-      return item;
-    }));
-  }
-  wpView.items = [...laid.items, ...slots.map(x => x.node), ...gallery];
+  if (wpView.menu != null) openWidgetMenu(wpView.menu);
 }
 
-function selectWidget(i) {
-  wpView.selected = i;
-  rerender();
+// The editor at real size, or smaller when the block is wider than the card.
+function fitEditor(size = wpView.blockSize) {
+  const box = $('wp-editor'), k = Math.min(1, box.clientWidth / Math.max(1, size[0])) || 1;
+  wpView.scale = k;
+  $('wp-editor-block').style.transform = k < 1 ? `scale(${k})` : '';
+  box.style.height = Math.ceil(size[1] * k) + 'px';
 }
 
-// Every change to the list goes through here; only a preset leaves something to undo.
-function setWidgets(list, selected = wpView.selected, undo = null) {
+function setWidgets(list, undo = null) {
   settings.widgets = list;
-  wpView.selected = selected;
   wpView.undo = undo;
   save();
 }
 
-// The selection after removing widget i: the same widget, or its neighbour.
-const afterRemove = i => (wpView.selected > i ? wpView.selected - 1 : Math.min(wpView.selected, settings.widgets.length - 2));
-
-// One widget in the list: its handle and name, the widget, and its remove button.
-function widgetSlot(w, i, ctx) {
-  const name = widgetName(w, ctx.readings);
-  const slot = el('div', 'wp-slot' + (i === wpView.selected ? ' selected' : ''));
-  const bar = el('div', 'wp-slot-bar');
-  const grip = el('button', 'ov-grip');
-  grip.type = 'button';
-  grip.title = 'Drag to move';
-  grip.setAttribute('aria-label', `Move the ${name}: drag it, or use the arrow keys`);
-  grip.append(gripDots());
-  const remove = el('button', 'ov-remove', '×');
-  remove.type = 'button';
-  remove.title = 'Remove';
-  remove.setAttribute('aria-label', `Remove the ${name}`);
-  remove.addEventListener('click', () => setWidgets(settings.widgets.filter((_, k) => k !== i), afterRemove(i)));
-  bar.append(grip, el('span', null, `${name.replace(/^./, c => c.toUpperCase())} · ${SIZE_NAMES[w.size].toLowerCase()}`), remove);
-  const node = makeWidget(w);
-  node.tabIndex = 0;
-  node.setAttribute('role', 'button');
-  node.setAttribute('aria-label', `Select the ${name}`);
-  node.setAttribute('aria-pressed', i === wpView.selected);
-  node.addEventListener('click', () => selectWidget(i));
-  node.addEventListener('keydown', e => {
-    if (e.key !== 'Enter' && e.key !== ' ') return;
-    e.preventDefault();
-    wpView.focus = { i, part: 'node' };
-    selectWidget(i);
-  });
-  slot.append(bar, node);
-  slot.dataset.index = i;
-
-  const moveTo = to => {
-    const list = [...settings.widgets];
-    list.splice(to, 0, ...list.splice(i, 1));
-    wpView.focus = { i: to, part: 'grip' };
-    setWidgets(list, to);
-  };
-  grip.addEventListener('keydown', e => {
-    const by = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[e.key];
-    if (by == null) return;
-    e.preventDefault();
-    const to = clamp(i + by, 0, settings.widgets.length - 1);
-    if (to !== i) moveTo(to);
-  });
-  // Drag: the slot moves among the others as the pointer passes over them; the order on
-  // screen is saved on release.
-  grip.addEventListener('pointerdown', e => {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    grip.setPointerCapture(e.pointerId);
-    slot.classList.add('dragging');
-    const move = ev => {
-      const over = document.elementFromPoint(ev.clientX, ev.clientY)?.closest('.wp-slot');
-      if (!over || over === slot) return;
-      const box = over.getBoundingClientRect();
-      over.parentNode.insertBefore(slot, ev.clientX > box.left + box.width / 2 ? over.nextSibling : over);
-    };
-    const drop = () => {
-      grip.removeEventListener('pointermove', move);
-      slot.classList.remove('dragging');
-      const to = [...slot.parentNode.children].indexOf(slot);
-      if (to !== i) moveTo(to);
-    };
-    grip.addEventListener('pointermove', move);
-    grip.addEventListener('pointerup', drop, { once: true });
-    grip.addEventListener('pointercancel', drop, { once: true });
-  });
-  return { slot, node, grip };
+function moveWidget(from, to) {
+  const list = [...settings.widgets];
+  list.splice(to, 0, ...list.splice(from, 1));
+  wpView.focus = to;
+  setWidgets(list);
 }
 
-// The selected widget's options: its size, and what a card or a reading shows.
-function renderWidgetOptions(ctx) {
-  const w = settings.widgets[wpView.selected];
-  if (!w) return;
+function removeWidget(i) {
+  const n = settings.widgets.length;
+  wpView.focus = n > 1 ? Math.min(i, n - 2) : null;
+  // Cleared first: the menu's toggle event comes later, after the page is rebuilt.
+  wpView.menu = null;
+  if ($('wp-menu').matches(':popover-open')) $('wp-menu').hidePopover();
+  setWidgets(settings.widgets.filter((_, k) => k !== i));
+}
+
+// One widget of the editor: focusable, moved by dragging it or by the arrow keys, changed from
+// its own buttons or with Enter, removed with × or Delete.
+function editable(node, i, ctx) {
+  const w = node.widget, name = widgetName(w, ctx.readings);
+  node.tabIndex = 0;
+  node.setAttribute('role', 'group');
+  node.setAttribute('aria-label', `${capital(name)}, ${SIZE_NAMES[w.size].toLowerCase()}, ${i + 1} of ${settings.widgets.length}. `
+    + 'Arrow keys move it, Enter changes it, Delete removes it.');
+  const tools = el('div', 'wd-tools'), change = el('button'), remove = el('button', null, '×');
+  change.type = remove.type = 'button';
+  change.title = 'Change';
+  change.setAttribute('aria-label', `Change the ${name}`);
+  // The same sliders as the Settings tab.
+  change.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M19 7h1M4 17h3M13 17h7"/><circle cx="16" cy="7" r="2.5"/><circle cx="10" cy="17" r="2.5"/></svg>';
+  remove.title = 'Remove';
+  remove.setAttribute('aria-label', `Remove the ${name}`);
+  change.addEventListener('click', () => openWidgetMenu(i));
+  remove.addEventListener('click', () => removeWidget(i));
+  tools.append(change, remove);
+  node.append(tools);
+  node.addEventListener('pointerdown', e => dragWidget(e, node, i));
+  node.addEventListener('keydown', e => {
+    if (e.target !== node) return; // the buttons keep their own keys
+    const by = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[e.key];
+    if (by) {
+      e.preventDefault();
+      const to = clamp(i + by, 0, settings.widgets.length - 1);
+      if (to !== i) moveWidget(i, to);
+    } else if (e.key === 'Delete' || e.key === 'Backspace') {
+      e.preventDefault();
+      removeWidget(i);
+    } else if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      openWidgetMenu(i);
+    }
+  });
+}
+
+// Drag: the widget follows the pointer; when it passes over another, it takes that one's place
+// in the order (before it on its left half, after it on its right half) and the others are laid
+// out again around a dashed slot, as the desktop will show them. Saved on release. A press that
+// does not move is a click: it only focuses the widget.
+function dragWidget(e, node, i) {
+  if (e.button !== 0 || e.target.closest('.wd-tools')) return;
+  e.preventDefault();
+  const block = $('wp-editor-block'), list = settings.widgets, k = wpView.scale, step = UNIT + GAP;
+  const [x0, y0] = wpView.boxes[i], start = [e.clientX, e.clientY];
+  let order = list.map((_, n) => n), boxes = wpView.boxes, slot = null, done = false;
+  node.setPointerCapture(e.pointerId);
+  wpView.dragging = true;
+  const lay = () => {
+    const pack = packWidgets(order.map(n => list[n]), settings.layout, settings.align);
+    boxes = [];
+    order.forEach((n, p) => { const b = pack.boxes[p]; boxes[n] = [b.x * step, b.y * step, units(b.w), units(b.h)]; });
+    order.forEach(n => {
+      if (n === i) return;
+      wpView.editor[n].style.left = boxes[n][0] + 'px';
+      wpView.editor[n].style.top = boxes[n][1] + 'px';
+    });
+    Object.assign(slot.style, { left: boxes[i][0] + 'px', top: boxes[i][1] + 'px', width: boxes[i][2] + 'px', height: boxes[i][3] + 'px' });
+    const size = [units(pack.width), units(pack.rows)];
+    block.style.width = size[0] + 'px';
+    block.style.height = size[1] + 'px';
+    wpView.blockSize = size;
+    fitEditor(size);
+  };
+  const move = ev => {
+    const dx = (ev.clientX - start[0]) / k, dy = (ev.clientY - start[1]) / k;
+    if (!slot) {
+      if (Math.hypot(dx, dy) < 5) return;
+      slot = el('div', 'wp-drop');
+      block.append(slot);
+      node.classList.add('dragging');
+      lay();
+    }
+    node.style.left = x0 + dx + 'px';
+    node.style.top = y0 + dy + 'px';
+    const r = block.getBoundingClientRect(), px = (ev.clientX - r.left) / k, py = (ev.clientY - r.top) / k;
+    const over = order.find(n => n !== i && px >= boxes[n][0] && px < boxes[n][0] + boxes[n][2] && py >= boxes[n][1] && py < boxes[n][1] + boxes[n][3]);
+    if (over == null) return;
+    const rest = order.filter(n => n !== i), at = rest.indexOf(over) + (px > boxes[over][0] + boxes[over][2] / 2 ? 1 : 0);
+    const next = [...rest.slice(0, at), i, ...rest.slice(at)];
+    if (next.join() !== order.join()) {
+      order = next;
+      lay();
+    }
+  };
+  // Release, cancel, or a lost capture: whichever comes first ends the drag, once.
+  const end = () => {
+    if (done) return;
+    done = true;
+    wpView.dragging = false;
+    node.removeEventListener('pointermove', move);
+    if (!slot) return node.focus();
+    slot.remove();
+    node.classList.remove('dragging');
+    node.style.left = boxes[i][0] + 'px';
+    node.style.top = boxes[i][1] + 'px';
+    const to = order.indexOf(i);
+    if (to !== i) {
+      wpView.focus = to;
+      setWidgets(order.map(n => list[n]));
+    } else {
+      wpView.key = null; // back to where it was
+      rerender();
+    }
+  };
+  node.addEventListener('pointermove', move);
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) node.addEventListener(type, end, { once: true });
+}
+
+// The menu of widget i, under its buttons (above them near the bottom of the window): its
+// size, what a card or a reading shows, and Remove.
+function openWidgetMenu(i) {
+  const menu = $('wp-menu'), w = settings.widgets[i], node = wpView.editor[i];
+  if (!w || !node) {
+    wpView.menu = null;
+    if (menu.matches(':popover-open')) menu.hidePopover();
+    return;
+  }
+  wpView.menu = i;
+  wpView.editor.forEach((x, k) => x.classList.toggle('editing', k === i));
   const kind = WIDGET_KINDS[w.kind];
-  text('wp-opt-title', widgetName(w, ctx.readings).replace(/^./, c => c.toUpperCase()));
-  text('wp-opt-hint', kind.hint);
+  text('wp-menu-title', capital(widgetName(w, wpView.readings)));
+  text('wp-menu-hint', kind.hint);
   $('wp-size-row').hidden = kind.sizes.length < 2;
   $('wp-size').replaceChildren(...kind.sizes.map(size => {
     const label = el('label'), input = Object.assign(el('input'), { type: 'radio', name: 'wp-size', value: size, checked: size === w.size });
-    input.addEventListener('change', () => setWidgets(settings.widgets.map((x, k) => (k === wpView.selected ? { ...x, size } : x))));
+    input.addEventListener('change', () => setWidgets(settings.widgets.map((x, k) => (k === i ? { ...x, size } : x))));
     label.append(input, el('span', null, SIZE_NAMES[size]));
     return label;
   }));
@@ -2594,23 +2629,71 @@ function renderWidgetOptions(ctx) {
   } else if (w.kind === 'reading') {
     box.replaceChildren(...COMPONENTS.map(([id, name]) => {
       const group = Object.assign(el('optgroup'), { label: name });
-      group.append(...ctx.readings.filter(r => r.comp === id).map(r => Object.assign(el('option', null, r.fig.label), { value: r.id })));
+      group.append(...wpView.readings.filter(r => r.comp === id).map(r => Object.assign(el('option', null, r.fig.label), { value: r.id })));
       return group;
     }));
   }
   box.value = w.of;
+  if (!menu.matches(':popover-open')) menu.showPopover();
+  const at = node.querySelector('.wd-tools').getBoundingClientRect(), m = menu.getBoundingClientRect();
+  const below = at.bottom + 6;
+  menu.style.left = clamp(at.right - m.width, 8, innerWidth - m.width - 8) + 'px';
+  menu.style.top = (below + m.height > innerHeight - 8 ? Math.max(8, at.top - m.height - 6) : below) + 'px';
 }
 
-// The preview: the chosen screen's work area at the card's width, the block at its spot.
+// The Add dialog: the chosen component's widgets, live at real size. It stays open, so several
+// can be added in a row.
+function buildGallery(ctx) {
+  if (!$('wp-add-dialog').open) {
+    wpView.gallery = [];
+    wpView.galleryKey = null;
+    return;
+  }
+  const n = settings.widgets.length, key = [wpView.comp, wpView.added, n].join('|');
+  if (key === wpView.galleryKey) return;
+  wpView.galleryKey = key;
+  $('wp-tabs').replaceChildren(...[...COMPONENTS, ['several', 'Several']].map(([id, name]) => {
+    const b = el('button', null, name);
+    b.type = 'button';
+    b.setAttribute('role', 'tab');
+    b.setAttribute('aria-selected', wpView.comp === id);
+    b.addEventListener('click', () => { wpView.comp = id; rerender(); });
+    return b;
+  }));
+  text('wp-gallery-sub', wpView.added ? `Added at the end: ${wpView.added}. You have ${n === 1 ? '1 widget' : n + ' widgets'}.`
+    : 'At their real size, with live readings. Add as many as you like.');
+  const nodes = [];
+  $('wp-gallery').replaceChildren(...GALLERY[wpView.comp].map(widgetOf).map(w => {
+    const item = el('div', 'wp-item'), node = makeWidget(w), cap = el('div', 'wp-item-cap'), add = el('button', 'action', 'Add');
+    const name = `${SIZE_NAMES[w.size].toLowerCase()} ${widgetName(w, ctx.readings)}`;
+    add.type = 'button';
+    add.setAttribute('aria-label', `Add the ${name}`);
+    add.addEventListener('click', () => {
+      wpView.added = `the ${name}`;
+      setWidgets([...settings.widgets, w]);
+    });
+    cap.append(el('span', 'wp-size', w.size.toUpperCase()), el('b', null, capital(WIDGET_KINDS[w.kind].name)), el('span', 'sub', BLURBS[`${w.kind}-${w.size}`]), add);
+    item.append(node, cap);
+    nodes.push(node);
+    return item;
+  }));
+  wpView.gallery = nodes;
+}
+
+// Leaving the page closes the dialog and the menu.
+function closeWidgetOverlays() {
+  if ($('wp-add-dialog').open) $('wp-add-dialog').close();
+  if ($('wp-menu').matches(':popover-open')) $('wp-menu').hidePopover();
+}
+
+// The preview: the chosen screen's work area at the column's width, the block at its spot.
 function placePreview() {
-  const screen = wpView.screens.find(x => x.name === settings.screen) || wpView.screens.find(x => x.label.endsWith('(main)'))
-    || { label: 'Screen', width: 1920, height: 1032 };
-  const frame = $('wp-screen'), k = frame.clientWidth / screen.width;
+  const screen = currentScreen(), frame = $('wp-screen'), k = frame.clientWidth / screen.width;
   if (!k) return;
   frame.style.height = Math.round(screen.height * k) + 'px';
   const [w, h] = wpView.blockSize;
   $('wp-block').style.transform = `translate(${blockStart(settings.col, screen.width, w) * k}px, ${blockStart(settings.row, screen.height, h) * k}px) scale(${k})`;
-  text('wp-preview-sub', `${screen.label.split(' (')[0]} · without the taskbar`);
+  text('wp-preview-sub', `${screen.label.split(' (')[0]}, to scale, without the taskbar.`);
 }
 
 function showOpacity(v) {
@@ -2624,15 +2707,35 @@ $('wp-opacity').addEventListener('input', e => showOpacity(e.target.value));
 $('wp-opacity').addEventListener('change', e => { settings.opacity = Number(e.target.value); save(); });
 document.querySelectorAll('[data-preset]').forEach(b => b.addEventListener('click', () => {
   settings.show_widgets = true;
-  setWidgets(PRESETS[b.dataset.preset].map(widgetOf), 0, settings.widgets);
+  setWidgets(PRESETS[b.dataset.preset].map(widgetOf), settings.widgets);
 }));
-$('wp-undo').addEventListener('click', () => setWidgets(wpView.undo, 0));
-$('wp-add').addEventListener('click', () => { wpView.adding = !wpView.adding; rerender(); });
-$('wp-gallery-close').addEventListener('click', () => { wpView.adding = false; rerender(); $('wp-add').focus(); });
-$('wp-of').addEventListener('change', e => setWidgets(settings.widgets.map((x, k) => (k === wpView.selected ? { ...x, of: e.target.value } : x))));
-$('wp-remove').addEventListener('click', () => setWidgets(settings.widgets.filter((_, k) => k !== wpView.selected), afterRemove(wpView.selected)));
-new ResizeObserver(() => { if (page === 'widgets') placePreview(); }).observe($('wp-screen'));
-
+$('wp-undo').addEventListener('click', () => setWidgets(wpView.undo));
+$('wp-add').addEventListener('click', () => {
+  wpView.added = '';
+  $('wp-add-dialog').showModal();
+  rerender();
+});
+$('wp-gallery-close').addEventListener('click', () => $('wp-add-dialog').close());
+// A click on the dimmed page around the dialog closes it too.
+$('wp-add-dialog').addEventListener('click', e => { if (e.target === e.currentTarget) e.currentTarget.close(); });
+$('wp-menu').addEventListener('toggle', e => {
+  if (e.newState !== 'closed') return;
+  const i = wpView.menu;
+  wpView.menu = null;
+  wpView.editor.forEach(x => x.classList.remove('editing'));
+  if (document.activeElement === document.body) wpView.editor[i]?.focus();
+});
+$('wp-of').addEventListener('change', e => setWidgets(settings.widgets.map((x, k) => (k === wpView.menu ? { ...x, of: e.target.value } : x))));
+$('wp-remove').addEventListener('click', () => removeWidget(wpView.menu));
+// A narrower window scales the editor and the preview again; only width changes count, as the
+// editor sets its own height.
+let widgetsPageWidth = 0;
+new ResizeObserver(([entry]) => {
+  if (page !== 'widgets' || entry.contentRect.width === widgetsPageWidth) return;
+  widgetsPageWidth = entry.contentRect.width;
+  placePreview();
+  fitEditor();
+}).observe($('page-widgets'));
 
 async function setupAutostart() {
   const box = $('set-autostart');

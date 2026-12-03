@@ -474,66 +474,71 @@
         </div>
       </section>
 
-      <section class="card span-2" aria-labelledby="wp-preview-title">
-        <div class="card-head"><h2 id="wp-preview-title">Preview</h2><span class="sub" id="wp-preview-sub"></span></div>
-        <div class="wp-screen" id="wp-screen"><div class="wd-block" id="wp-block"></div></div>
-        <p class="hint">To scale, on a plain background. Click a widget to change it.</p>
-      </section>
-
-      <section class="card" aria-labelledby="wp-place-title">
-        <h2 id="wp-place-title">Placement</h2>
-        <label class="row"><span><b>Screen</b></span><select id="set-screen" aria-label="Screen for the widgets"></select></label>
-        <div class="row"><span><b>Position</b><small>The block lines up with the edges of this spot and grows toward the middle.</small></span>
-          <div class="screen-grid" id="pos-grid" role="radiogroup" aria-label="Widget position on the screen"></div></div>
-        <div class="row wrap"><span><b>Width</b><small>A column is one medium widget wide.</small></span>
-          <span class="segmented" role="radiogroup" aria-label="Width of the block">
-            <label><input type="radio" name="layout" value="column"><span>1 column</span></label>
-            <label><input type="radio" name="layout" value="grid2"><span>2</span></label>
-            <label><input type="radio" name="layout" value="grid3"><span>3</span></label>
-            <label><input type="radio" name="layout" value="row"><span>One row</span></label>
-          </span></div>
-        <div class="row" id="align-row"><span><b>Short last row</b><small>Under the left or the right columns.</small></span>
-          <span class="segmented" role="radiogroup" aria-label="Short last row">
-            <label><input type="radio" name="align" value="left"><span>Left</span></label>
-            <label><input type="radio" name="align" value="right"><span>Right</span></label>
-          </span></div>
-        <label class="row wrap"><span><b>Opacity</b><small>Solid reads better on a busy wallpaper.</small></span>
-          <span class="wp-range">Glass<input type="range" id="wp-opacity" min="40" max="100" step="5" aria-label="Widget opacity">Solid<output id="wp-opacity-out" for="wp-opacity"></output></span></label>
-      </section>
-
       <section class="card span-all" aria-labelledby="wp-mine-title">
         <div class="head-wrap">
           <h2 id="wp-mine-title">Your widgets</h2>
-          <span class="sub">In the order they are laid out · drag one by its handle to move it</span>
+          <span class="sub">As they sit on your desktop · drag one to move it · point at one to change it</span>
           <div class="wp-presets">
             <span class="sub">Start from</span>
             <button type="button" class="action" data-preset="minimal">Minimal</button>
             <button type="button" class="action" data-preset="gaming">Gaming</button>
             <button type="button" class="action" data-preset="everything">Everything</button>
             <button type="button" class="action" id="wp-undo" hidden>Undo</button>
-            <button type="button" class="wp-add" id="wp-add" aria-expanded="false" aria-controls="wp-gallery-card">Add a widget</button>
+            <button type="button" class="wp-add" id="wp-add" aria-haspopup="dialog">Add a widget</button>
           </div>
         </div>
         <p class="hint" id="wp-empty" hidden>No widgets yet. Start from a preset, or add one.</p>
-        <div class="wp-mine" id="wp-mine">
-          <div class="wp-slots" id="wp-slots"></div>
-          <aside class="wp-options" aria-labelledby="wp-opt-title">
-            <h3 id="wp-opt-title"></h3>
-            <p class="hint" id="wp-opt-hint"></p>
-            <div class="row" id="wp-size-row"><span><b>Size</b></span><span class="segmented" role="radiogroup" aria-label="Size" id="wp-size"></span></div>
-            <label class="row" id="wp-of-row"><span><b>Shows</b></span><select id="wp-of" aria-label="What it shows"></select></label>
-            <div class="row"><span></span><button type="button" class="action" id="wp-remove">Remove</button></div>
-          </aside>
-        </div>
+        <div class="wp-editor" id="wp-editor"><div class="wd-block" id="wp-editor-block"></div></div>
       </section>
 
-      <section class="card span-all" id="wp-gallery-card" aria-labelledby="wp-gallery-title" hidden>
-        <div class="head-wrap"><h2 id="wp-gallery-title">Add a widget</h2><span class="sub" id="wp-gallery-sub">At their real size, with live readings</span>
+      <section class="card span-all" aria-labelledby="wp-place-title">
+        <h2 id="wp-place-title">Placement</h2>
+        <div class="wp-place">
+          <div>
+            <div class="wp-screen" id="wp-screen" role="img" aria-label="Where the block sits on the screen, to scale"><div class="wd-block" id="wp-block"></div></div>
+            <p class="hint" id="wp-preview-sub"></p>
+          </div>
+          <div>
+            <label class="row"><span><b>Screen</b></span><select id="set-screen" aria-label="Screen for the widgets"></select></label>
+            <div class="row"><span><b>Position</b><small>The block lines up with the edges of this spot and grows toward the middle.</small></span>
+              <div class="screen-grid" id="pos-grid" role="radiogroup" aria-label="Widget position on the screen"></div></div>
+            <div class="row wrap"><span><b>Width</b><small>A column is one medium widget wide.</small></span>
+              <span class="segmented" role="radiogroup" aria-label="Width of the block">
+                <label><input type="radio" name="layout" value="column"><span>1 column</span></label>
+                <label><input type="radio" name="layout" value="grid2"><span>2</span></label>
+                <label><input type="radio" name="layout" value="grid3"><span>3</span></label>
+                <label><input type="radio" name="layout" value="row"><span>One row</span></label>
+              </span></div>
+            <div class="row" id="align-row"><span><b>Short last row</b><small>Under the left or the right columns.</small></span>
+              <span class="segmented" role="radiogroup" aria-label="Short last row">
+                <label><input type="radio" name="align" value="left"><span>Left</span></label>
+                <label><input type="radio" name="align" value="right"><span>Right</span></label>
+              </span></div>
+            <label class="row wrap"><span><b>Opacity</b><small>Solid reads better on a busy wallpaper.</small></span>
+              <span class="wp-range">Glass<input type="range" id="wp-opacity" min="40" max="100" step="5" aria-label="Widget opacity">Solid<output id="wp-opacity-out" for="wp-opacity"></output></span></label>
+          </div>
+        </div>
+      </section>
+    </section>
+
+    <!-- Add a widget: every kind and size of the chosen component, live, at real size. -->
+    <dialog class="wp-dialog" id="wp-add-dialog" aria-labelledby="wp-gallery-title">
+      <div class="wp-dialog-body">
+        <div class="head-wrap"><h2 id="wp-gallery-title">Add a widget</h2><span class="sub" id="wp-gallery-sub"></span>
           <button type="button" class="ov-close" id="wp-gallery-close" aria-label="Close">×</button></div>
         <div class="ov-tabs" id="wp-tabs" role="tablist" aria-label="Component"></div>
         <div class="wp-gallery" id="wp-gallery"></div>
-      </section>
-    </section>
+      </div>
+    </dialog>
+
+    <!-- One widget's options, opened from the widget itself. -->
+    <div class="wp-menu" id="wp-menu" popover>
+      <b id="wp-menu-title"></b>
+      <p class="hint" id="wp-menu-hint"></p>
+      <div class="row" id="wp-size-row"><span><b>Size</b></span><span class="segmented" role="radiogroup" aria-label="Size" id="wp-size"></span></div>
+      <label class="row" id="wp-of-row"><span><b>Shows</b></span><select id="wp-of" aria-label="What it shows"></select></label>
+      <div class="row"><span></span><button type="button" class="action" id="wp-remove">Remove</button></div>
+    </div>
 
     <!-- Settings -->
     <section class="page settings" id="page-settings" aria-label="Settings" hidden>
