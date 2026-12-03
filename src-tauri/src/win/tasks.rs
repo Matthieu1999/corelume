@@ -1,9 +1,13 @@
-//! Elevated start without a UAC prompt, through two Task Scheduler entries that run
-//! Corelume "with highest privileges":
-//! - `Corelume` starts it at logon (`--autostart`); the tray's "Start with Windows" toggles it;
-//! - `Corelume (open)` has no trigger: a non-elevated launch (Start menu) runs it and exits,
-//!   so the dashboard always comes up elevated, with CPU temperatures.
-//! Creating either needs admin: the installer calls `corelume.exe --install-tasks`.
+//! How Corelume starts. Corelume runs as the user, so other programs can move its window;
+//! only its sensor helper (see sensors.rs) runs elevated:
+//! - the Task Scheduler entry `Corelume sensors` has no trigger and runs `corelume.exe --sensors`
+//!   "with highest privileges", without a UAC prompt; Corelume runs it as it starts. Creating it
+//!   needs admin: the installer calls `corelume.exe --install-tasks`;
+//! - "Start with Windows" is the `Corelume` value of the user's Run key (`--autostart`); the tray
+//!   and Settings toggle it.
+//!
+//! Up to 1.2.0, Corelume itself ran elevated, through the tasks `Corelume` (at logon) and
+//! `Corelume (open)`: installing replaces them.
 
 use super::paths;
 use std::io::Write;
@@ -11,15 +15,17 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, HANDLE};
 use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
+use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
-pub const LOGON_TASK: &str = "Corelume";
-pub const OPEN_TASK: &str = "Corelume (open)";
+pub const SENSORS_TASK: &str = "Corelume sensors";
+/// The elevated tasks of 1.2.0 and before.
+const OLD_TASKS: [&str; 2] = ["Corelume", "Corelume (open)"];
 pub const AUTOSTART_ARG: &str = "--autostart";
-/// Argument of the "open" task, so a non-elevated copy started by it never redirects again.
-pub const FROM_TASK_ARG: &str = "--from-task";
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const RUN_VALUE: &str = "Corelume";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const FILE_SHARE_READ: u32 = 1;
 
@@ -45,10 +51,6 @@ fn schtasks(args: &[&str]) -> bool {
         .is_ok_and(|o| o.status.success())
 }
 
-pub fn exists(name: &str) -> bool {
-    schtasks(&["/query", "/tn", name])
-}
-
 /// Starts the task; Task Scheduler runs it elevated without asking.
 pub fn run(name: &str) -> bool {
     schtasks(&["/run", "/tn", name])
@@ -58,19 +60,74 @@ pub fn remove(name: &str) -> bool {
     schtasks(&["/delete", "/tn", name, "/f"])
 }
 
+/// The installer, elevated: the sensor task in place of the old ones, and Start with Windows on.
+pub fn install() -> Result<(), String> {
+    for name in OLD_TASKS {
+        remove(name);
+    }
+    create(SENSORS_TASK)?;
+    set_autostart(true)
+}
+
+/// The uninstaller, elevated.
+pub fn uninstall() {
+    for name in OLD_TASKS.into_iter().chain([SENSORS_TASK]) {
+        remove(name);
+    }
+    let _ = set_autostart(false);
+}
+
 /// Creates or replaces a task running this executable for the current user. The task starts
 /// it elevated, so only a copy in Program Files may: there, only administrators can replace
 /// the file. A copy elsewhere (a build folder) would hand admin rights to whoever edits it.
-pub fn create(name: &str) -> Result<(), String> {
+fn create(name: &str) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    if !installed(&exe, paths::program_files().as_deref()) {
+    if !is_installed() {
         return Err("only an installed Corelume (in Program Files) can create its scheduled tasks".into());
     }
-    register(name, &task_xml(&exe.to_string_lossy(), &current_user()?, name == LOGON_TASK))
+    register(name, &task_xml(&exe.to_string_lossy(), &current_user()?))
+}
+
+/// Whether this copy is the installed one. Only it starts with Windows, so a test build never
+/// takes the installed copy's place.
+pub fn is_installed() -> bool {
+    std::env::current_exe().is_ok_and(|exe| installed(&exe, paths::program_files().as_deref()))
 }
 
 fn installed(exe: &Path, program_files: Option<&Path>) -> bool {
     program_files.is_some_and(|pf| exe.starts_with(pf))
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+
+// shortcut: a Run value the user turned off in Task Manager's Startup apps still reads as on;
+// read StartupApproved\Run too if that confuses someone.
+pub fn autostart() -> bool {
+    let (key, value) = (wide(RUN_KEY), wide(RUN_VALUE));
+    let found = unsafe {
+        RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut())
+    };
+    found == 0
+}
+
+pub fn set_autostart(on: bool) -> Result<(), String> {
+    let (key, value) = (wide(RUN_KEY), wide(RUN_VALUE));
+    let status = if on {
+        if !is_installed() {
+            return Err("only an installed Corelume (in Program Files) starts with Windows".into());
+        }
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let command = wide(&format!("\"{}\" {AUTOSTART_ARG}", exe.display()));
+        unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr(), REG_SZ, command.as_ptr().cast(), (command.len() * 2) as u32) }
+    } else {
+        match unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr()) } {
+            ERROR_FILE_NOT_FOUND => 0,
+            status => status,
+        }
+    };
+    if status == 0 { Ok(()) } else { Err(format!("could not change Start with Windows (error {status})")) }
 }
 
 // shortcut: the task belongs to the user running the installer; a standard user who
@@ -110,21 +167,14 @@ fn escape(s: &str) -> String {
 }
 
 /// Settings that matter: no 72 h time limit, keeps running on battery, normal priority
-/// (Task Scheduler's default is below normal), and parallel runs so "open" works while
-/// Corelume is already running (the new copy hands over to it and exits).
-fn task_xml(exe: &str, user: &str, at_logon: bool) -> String {
-    let trigger = if at_logon {
-        // The delay lets the taskbar come up before Corelume adds its tray icon.
-        format!("<LogonTrigger><Enabled>true</Enabled><UserId>{}</UserId><Delay>PT10S</Delay></LogonTrigger>", escape(user))
-    } else {
-        String::new()
-    };
-    let args = if at_logon { AUTOSTART_ARG } else { FROM_TASK_ARG };
+/// (Task Scheduler's default is below normal), and parallel runs, so a Corelume reopened at
+/// once is not refused while the last helper exits.
+fn task_xml(exe: &str, user: &str) -> String {
     format!(
         r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <RegistrationInfo><Description>Corelume system monitor, elevated to read CPU temperatures.</Description></RegistrationInfo>
-  <Triggers>{trigger}</Triggers>
+  <RegistrationInfo><Description>Corelume's sensor helper, elevated to read CPU temperatures and which programs use the drives.</Description></RegistrationInfo>
+  <Triggers></Triggers>
   <Principals>
     <Principal id="Author">
       <UserId>{user}</UserId>
@@ -146,6 +196,7 @@ fn task_xml(exe: &str, user: &str, at_logon: bool) -> String {
 </Task>"#,
         user = escape(user),
         exe = escape(exe),
+        args = super::sensors::SENSORS_ARG,
     )
 }
 
@@ -154,11 +205,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn logon_task_xml_has_trigger_arguments_and_escaping() {
-        let xml = task_xml(r"C:\Program Files\A&B\corelume.exe", r"PC\Ann", true);
+    fn sensor_task_xml_has_arguments_and_escaping() {
+        let xml = task_xml(r"C:\Program Files\A&B\corelume.exe", r"PC\Ann");
         assert!(xml.contains(r"<Command>C:\Program Files\A&amp;B\corelume.exe</Command>"));
-        assert!(xml.contains(r"<LogonTrigger><Enabled>true</Enabled><UserId>PC\Ann</UserId>"));
-        assert!(xml.contains("<Arguments>--autostart</Arguments>"));
+        assert!(xml.contains(r"<UserId>PC\Ann</UserId>"));
+        assert!(xml.contains("<Triggers></Triggers>"));
+        assert!(xml.contains("<Arguments>--sensors</Arguments>"));
         assert!(xml.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"));
     }
 
@@ -167,12 +219,11 @@ mod tests {
     fn task_scheduler_accepts_the_xml() {
         // Same XML at least privilege, which a non-elevated test is allowed to register.
         let name = "Corelume XML check";
-        let xml = task_xml(r"C:\Windows\System32\notepad.exe", &current_user().unwrap(), true)
+        let xml = task_xml(r"C:\Windows\System32\notepad.exe", &current_user().unwrap())
             .replace("HighestAvailable", "LeastPrivilege");
         register(name, &xml).unwrap();
-        assert!(exists(name));
         assert!(remove(name));
-        assert!(!exists(name));
+        assert!(!remove(name), "gone");
     }
 
     #[test]
@@ -182,12 +233,5 @@ mod tests {
         assert!(!installed(Path::new(r"C:\Users\a\corelume\target\release\corelume.exe"), Some(pf)));
         assert!(!installed(Path::new(r"C:\Program Files (x86)\x.exe"), Some(pf)), "a prefix of the name is not the folder");
         assert!(!installed(Path::new(r"C:\Program Files\Corelume\corelume.exe"), None));
-    }
-
-    #[test]
-    fn open_task_xml_has_no_trigger() {
-        let xml = task_xml(r"C:\d.exe", r"PC\Ann", false);
-        assert!(xml.contains("<Triggers></Triggers>"));
-        assert!(xml.contains("<Arguments>--from-task</Arguments>"));
     }
 }

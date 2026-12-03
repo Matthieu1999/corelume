@@ -49,7 +49,7 @@ function setup(i) {
   buildDiskPage();
   buildNetPage();
   buildOverview();
-  specs('about', [['Version', i.version], ['Running as administrator', i.elevated ? 'Yes' : 'No'],
+  specs('about', [['Version', i.version], ['Sensor helper (administrator)', i.admin ? 'Running' : 'Not running'],
     ['CPU temperatures and power', i.temp_error || 'Available'], ['Graphics', i.gpu_error || 'NVIDIA, through the driver (NVML)']]);
 }
 
@@ -1167,8 +1167,8 @@ function renderDiskPrograms() {
   if (!progs) {
     $('disk-prog-rows').replaceChildren();
     empty.hidden = false;
-    empty.textContent = info.elevated ? 'Measuring…'
-      : 'Run Corelume as administrator to see which programs read and write the drives: Windows keeps these counters for administrators only.';
+    empty.textContent = info.admin ? 'Measuring…'
+      : 'Windows keeps these counters for administrators only, and Corelume reads them through its sensor helper, which is not running. Reinstalling Corelume sets it up.';
     return;
   }
   const { key, dir } = diskView.prog;
@@ -2881,7 +2881,7 @@ async function setupAutostart() {
   const sync = state => {
     box.checked = state.enabled;
     box.disabled = !state.allowed;
-    if (!state.allowed) text('autostart-note', 'Needs Corelume to run as administrator, as it does after installation.');
+    if (!state.allowed) text('autostart-note', 'Only the installed Corelume can start with Windows.');
   };
   sync(await invoke('get_autostart'));
   box.addEventListener('change', async () => sync(await invoke('set_autostart', { enabled: box.checked })));
@@ -2923,7 +2923,7 @@ function demoSource() {
   ];
   const threads = 2 * P + E;
   const info = {
-    version: 'demo', elevated: false, cpu_name: 'Demo processor', cores, tjmax: 100, cpu_base_mhz: 3000, cpu_max_mhz: 5000, cpu_e_max_mhz: 3800,
+    version: 'demo', admin: false, cpu_name: 'Demo processor', cores, tjmax: 100, cpu_base_mhz: 3000, cpu_max_mhz: 5000, cpu_e_max_mhz: 3800,
     temp_error: null, gpu_name: 'Demo graphics', vram_total: 12 * GIB, gpu_error: null, ram_total: 16 * GIB,
     gpu_rated: { driver: '000.00', max_clock_mhz: 2800, max_mem_clock_mhz: 10000, default_power_limit_w: 250, power_limit_min_w: 125, power_limit_max_w: 250, pcie_max: 'Gen 4 ×16' },
   };

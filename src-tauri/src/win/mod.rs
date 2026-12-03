@@ -8,6 +8,7 @@ pub mod gpu_use;
 pub mod memory;
 pub mod net;
 pub mod paths;
+pub mod sensors;
 pub mod tasks;
 pub mod topology;
 pub mod update;

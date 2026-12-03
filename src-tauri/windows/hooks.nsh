@@ -12,7 +12,7 @@
   ${Else}
     DetailPrint "PawnIO is already installed."
   ${EndIf}
-  ; Elevated start at logon and from the Start menu, without UAC prompts afterwards.
+  ; The sensor helper's task (elevated, no UAC prompt afterwards) and Start with Windows.
   ExecWait '"$INSTDIR\corelume.exe" --install-tasks' $1
   DetailPrint "Scheduled tasks exit code: $1"
   ; Setups saved by Corelume's "Download and install". The one running now stays until the next.

@@ -1,6 +1,6 @@
 //! Asking GitHub for a newer release, and running its installer when the user asks.
 //! Nothing here runs on its own: only the "Check for updates" button in Settings calls it.
-//! Adapted from ShojiScreens, for a Corelume that runs elevated: the installer it starts runs
+//! Adapted from ShojiScreens, for a Corelume that may run elevated: the installer it starts runs
 //! with administrator rights, so the file is checked while no other program can change it, and
 //! it runs only if the release key built into Corelume signed it.
 
@@ -41,7 +41,7 @@ struct Installer {
 const RELEASE_KEY: &str = include_str!("../../release-key.pub");
 
 /// Debug builds only: CORELUME_UPDATE_URL points the check at a local server, where plain
-/// http is allowed. Never in a release: any program can set it, and Corelume runs elevated.
+/// http is allowed. Never in a release: any program can set it, and Corelume may run elevated.
 fn test_url() -> Option<String> {
     if cfg!(debug_assertions) { std::env::var("CORELUME_UPDATE_URL").ok() } else { None }
 }

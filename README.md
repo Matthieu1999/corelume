@@ -36,7 +36,7 @@ it back, coloured only when something needs a look.
 
 ## Install
 
-1. Download `Corelume_1.2.0_x64-setup.exe` from the [latest release](../../releases/latest).
+1. Download `Corelume_1.2.1_x64-setup.exe` from the [latest release](../../releases/latest).
 2. Run it and accept the administrator prompt.
 
    The installer is not signed, so Windows SmartScreen may warn you: choose
@@ -46,9 +46,11 @@ The installer also:
 
 - installs the [PawnIO](https://github.com/namazso/PawnIO) driver if it is missing. Corelume uses it to read
   CPU temperatures and power, and only reads.
-- lets Corelume start with administrator rights without asking you each time (it needs
-  them to read the CPU sensors and which programs use the drives), and starts it with Windows. You can turn that off in
-  Corelume's **Settings**.
+- sets up Corelume's sensor helper, which reads the CPU sensors and which programs use the
+  drives. Windows keeps these for administrators, so the helper runs with administrator rights
+  without asking you each time. Corelume itself runs as you, so other programs (window
+  managers, Stream Deck, Windows snapping) can move and size its window.
+- starts Corelume with Windows. You can turn that off in Corelume's **Settings**.
 
 Closing the window keeps Corelume running next to the clock. To quit, right-click its icon
 there and choose **Quit Corelume**.
