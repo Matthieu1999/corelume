@@ -864,6 +864,81 @@ html.unlocked .desk-move { display: flex; }
 .wd-game > div:first-child { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .wd-game .wd-fig .value b { font-size: 22px; }
 
+/* Lists: a name and a figure on one line, a bar under them; 33 px a row, as a drive's. */
+.wl { display: flex; flex-direction: column; gap: 7px; min-height: 0; }
+.wl-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; row-gap: 3px; align-items: baseline; font-size: 12px; line-height: 1.4; }
+.wl-row b { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wl-row b small { color: var(--ink-3); font-size: 11px; font-weight: 400; }
+.wl-row > span { color: var(--ink-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.wl-row .gauge { grid-column: 1 / -1; margin-top: 0; }
+/* Medium lists: three rows in the height of two. */
+.wl.tight { gap: 4px; }
+.wl.tight .wl-row { row-gap: 2px; line-height: 1.25; }
+.wl.tight .gauge { height: 4px; }
+.gauge .fill.muted { --c: var(--ink-3); }
+.gauge .tick[hidden] { display: none; }
+/* Pairs: a short name and its value (kv), or a long name and a short value (kv names). */
+.wd .kv { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 12px; margin: 0; font-size: 12px; }
+.wd .kv.names { grid-template-columns: minmax(0, 1fr) auto; }
+.wd .kv dt { color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wd .kv dd { margin: 0; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.wd-chip { align-self: flex-start; max-width: 100%; margin-top: auto; padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, var(--warning) 14%, transparent);
+  font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wd-chip[hidden] { display: none; }
+/* Threads: a bar per thread, the E-cores' lighter and set apart, one at its limit in amber. */
+.wd-threads { flex: 1; min-height: 0; display: flex; align-items: flex-end; gap: 2px; border-bottom: 1px solid var(--axis); }
+.wd-threads i { flex: 1; min-width: 1px; border-radius: 1px 1px 0 0; background: color-mix(in srgb, var(--accent) 85%, transparent); }
+.wd-threads i.e { background: color-mix(in srgb, var(--accent) 45%, transparent); }
+.wd-threads i.first { margin-left: 6px; }
+.wd-threads i.hw { background: var(--warning); }
+/* Two directions on one history: the first above the line, the second hanging below it. */
+.wd-pair { flex: 1; min-height: 0; display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 10px; align-items: center; }
+.wd-pair > div:first-child { display: flex; flex-direction: column; gap: 6px; }
+.wd-fig.sm { gap: 1px; }
+.wd-fig.sm .label { font-size: 11px; }
+.wd-fig.sm .value b { font-size: 18px; }
+.wd-mirror { display: flex; flex-direction: column; min-width: 0; }
+.wd .wd-mirror .vstrip { height: 30px; margin-top: 0; }
+.wd.l .wd-mirror { margin-top: auto; }
+.wd.l .wd-mirror .vstrip { height: 56px; }
+.wd .vstrip.down { align-items: flex-start; border-bottom: 0; border-top: 1px solid var(--axis); }
+.vstrip.down i { border-radius: 0 0 1px 1px; background: color-mix(in srgb, var(--accent) 50%, transparent); }
+.wd-figs3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.wd-engines { display: grid; grid-template-columns: repeat(5, minmax(30px, auto)); justify-content: space-between; gap: 8px; }
+.wd-engines .label { font-size: 11px; }
+.wd-engines .value b { font-size: 18px; }
+/* Parts of a whole in one bar: the memory, or the processor and the card's watts. */
+.wd-stack { flex: none; display: flex; gap: 2px; height: 10px; border-radius: 3px; overflow: hidden; }
+.wd.l .wd-stack { height: 16px; }
+.wd-stack i { flex: 0 1 0; min-width: 0; background: var(--c); }
+.wd-stack.thin { height: 8px; margin-top: 2px; }
+.wd-stack.thin i { background: var(--accent); }
+.wd-stack.thin i.light { background: color-mix(in srgb, var(--accent) 50%, transparent); }
+.wd-legend { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 14px; font-size: 12px; }
+.wd-legend.one { grid-template-columns: minmax(0, 1fr); }
+.wd-legend > div { display: flex; justify-content: space-between; gap: 8px; min-width: 0; }
+.wd-legend span { color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wd-legend span i { display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 2px; background: var(--c); }
+.wd-legend em { font-style: normal; font-variant-numeric: tabular-nums; }
+/* Every program: one table, the name taking what the four figures leave. */
+.ptab { display: grid; grid-template-columns: minmax(0, 1fr) repeat(4, auto); gap: 3px 10px; align-items: baseline; font-size: 12px; }
+.wd.l .ptab { gap: 5px 6px; font-size: 11px; }
+.ptab span { color: var(--ink-2); text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ptab .th { color: var(--ink-3); font-size: 11px; }
+.ptab .th.name { text-align: left; }
+.ptab b { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wd-alerts { display: flex; flex-direction: column; gap: 5px; min-height: 0; }
+.wd.l .wd-alerts { gap: 9px; }
+.alert-row { display: grid; grid-template-columns: 40px minmax(0, 1fr); gap: 8px; align-items: baseline; font-size: 12px; }
+.alert-row time { color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.alert-row b { display: block; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.alert-row b.heat { color: var(--serious); }
+.alert-row b.full { color: var(--warning); }
+.alert-row small { display: block; color: var(--ink-3); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Cores by temperature: from the accent's dim end to the warm one, 40 °C to the limit. */
+.wd-cells.temp i { background: color-mix(in srgb, var(--serious) var(--h, 0%), var(--surface-2)); }
+.wd-scale { display: flex; justify-content: space-between; color: var(--ink-3); font-size: 11px; }
+
 /* Widgets page */
 .row.wrap { flex-wrap: wrap; }
 .wp-switch { margin-left: auto; display: flex; align-items: center; gap: 10px; color: var(--ink-2); font-size: 12px; white-space: nowrap; }
