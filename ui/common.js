@@ -210,12 +210,16 @@ function record(s, info) {
   add('cpu-temp', s.cpu_temp);
   add('cpu-power', s.cpu_power);
   add('cpu-clock', s.clock_ghz);
+  add('cpu-thread', s.threads.length ? Math.max(...s.threads) : null);
   add('gpu', s.gpu?.load);
   add('gpu-temp', s.gpu?.temp);
   add('gpu-power', s.gpu?.power_w);
   add('vram', s.gpu?.vram_used);
+  add('gpu-fan', s.gpu?.fan);
+  add('gpu-enc', s.gpu?.encoder);
   add('ram', s.ram_used / info.ram_total * 100);
   add('commit', s.ram_commit);
+  add('pagefile', s.page_file_pct);
   add('down', s.net_down);
   add('up', s.net_up);
   add('disk-io', s.disks.reduce((a, d) => a + d.read + d.write, 0));

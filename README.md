@@ -22,18 +22,31 @@ it back, coloured only when something needs a look.
   its free space drawn to scale. Which programs read and write the drives.
 - **Network**: the path from this PC to the router, errors and dropped packets, a link
   running slower than usual, and the programs holding connections.
-- **Widgets** on your desktop, behind your windows: a card per component, any reading of the
-  Overview, the PC's health on one line, the cores, the drives, or what limits a game, each in
-  one to three sizes. The drives come 2, up to 5 or all of them (that widget grows with the
-  drives), fullest or emptiest first or by letter. The Widgets page arranges them as on your desktop, in as many columns or
-  rows as you like, puts the block on a spot of the screen or anywhere you drag it, sets how
-  see-through they are, and starts from presets. A click on a widget opens its page.
+- **Widgets** on your desktop, behind your windows, about 30 kinds in one to three sizes:
+  - **Whole PC**: health on one line, a card per component, and any reading of the Overview.
+    Temperatures and power side by side, recent alerts with how long they lasted, uptime and the
+    battery.
+  - **Programs**: the top programs of each component, or one table of all of them.
+  - **Processor**: each core by load or temperature, each thread, boost, power and voltage.
+  - **Graphics card**: what limits a game or a stream, its engines, clocks and fan, power limit.
+  - **Memory**: where it goes, the commit limit and page file, and the modules.
+  - **Disks**: free space (all, internal or removable drives), how busy each drive is, reads
+    and writes, and drive health. The drive lists show 2, up to 5 or all of them (growing with
+    the drives), in the order you choose.
+  - **Network**: traffic, adapters, addresses, data used and the Wi-Fi signal.
+
+  The Widgets page arranges them as on your desktop, in as many columns or rows as you like,
+  puts the block on a spot of the screen or anywhere you drag it, sets how see-through they are,
+  and starts from presets. A click on a widget opens its page. Program lists and the Wi-Fi are
+  read every 3 s, drive health every minute, and only while a widget shows them.
 
 ## Requirements
 
 - Windows 11, 64-bit. Windows 10 should work but has not been tested.
 - CPU temperatures and power need an Intel processor. Everything else works on any PC.
 - Graphics details need an NVIDIA graphics card.
+- The Wi-Fi widget needs "Let desktop apps access your location" on (Settings, Privacy and
+  security, Location): since Windows 11 24H2, Windows shares Wi-Fi details only then.
 
 ## Install
 

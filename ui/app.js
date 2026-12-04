@@ -811,7 +811,8 @@ function renderParts(b) {
 // older points no longer describe the last 2 minutes.
 function trackGrowth(progs) {
   const now = Date.now();
-  if (now - growthAt > 3000) growth.clear();
+  // The page brings them every second, the Overview and the widgets every 3 s.
+  if (now - growthAt > 4500) growth.clear();
   growthAt = now;
   const seen = new Set(progs.map(p => p.name));
   for (const p of progs) {
@@ -1559,12 +1560,21 @@ function overviewReadings(s, rows) {
   const pl = s.cpu_pl2 || s.cpu_pl1;
   const rate = key => Math.max(1, ...known(line(key)));
   const full = s.disks.reduce((x, v) => (!x || usedOf(v) > usedOf(x) ? v : x), null);
+  // The main cores' clock (P-cores on a hybrid CPU), else Windows' average of all.
+  const main = known(line('cpu-main-clock')).length > 0, clkKey = main ? 'cpu-main-clock' : 'cpu-clock';
+  const clk = main ? line('cpu-main-clock').at(-1) : s.clock_ghz, maxG = info.cpu_max_mhz && info.cpu_max_mhz / 1000, gMax = info.gpu_rated?.max_clock_mhz;
+  const topThread = Math.max(0, ...s.threads);
+  const driveList = driveRows(s), busy = driveList.length ? busiestRow(driveList) : null;
   return [
     ['cpu-load', 'cpu', R.cpu.figs[0], R.cpu.strip],
     ['cpu-temp', 'cpu', R.cpu.figs[1], { key: 'cpu-temp', max: info.tjmax ?? 100 }],
     ['cpu-power', 'cpu', s.cpu_power == null ? noReading('Power', 'needs administrator')
       : reading('Power', Math.round(s.cpu_power), 'W', pl ? s.cpu_power / pl * 100 : 0, [s.cpu_pl1 && `PL1 ${Math.round(s.cpu_pl1)} W`, s.cpu_pl2 && `PL2 ${Math.round(s.cpu_pl2)} W`].filter(Boolean).join(' · ')),
     { key: 'cpu-power', max: pl || rate('cpu-power') }],
+    ['cpu-clock', 'cpu', clk == null ? noReading('Clock', '')
+      : reading('Clock', clk.toFixed(2), 'GHz', maxG ? clk / maxG * 100 : 0, maxG ? `of ${maxG.toFixed(1)} GHz` + (main && isHybrid() ? ' · P-cores' : '') : 'average of all cores'),
+    { key: clkKey, max: maxG || rate(clkKey) }],
+    ['cpu-thread', 'cpu', reading('Busiest thread', Math.round(topThread), '%', topThread, `processor at ${Math.round(s.cpu)} %`), { key: 'cpu-thread', max: 100 }],
     ['gpu-load', 'gpu', R.gpu.figs[0], R.gpu.strip],
     ['gpu-temp', 'gpu', R.gpu.figs[1], { key: 'gpu-temp', max: g.temp != null && g.temp_margin != null ? g.temp + g.temp_margin : 100 }],
     ['gpu-power', 'gpu', g.power_w == null ? noReading('Power', '')
@@ -1573,19 +1583,33 @@ function overviewReadings(s, rows) {
     ['gpu-vram', 'gpu', g.vram_used == null || !info.vram_total ? noReading('Video memory', '')
       : reading('Video memory', gib(g.vram_used), 'GB', g.vram_used / info.vram_total * 100, `of ${gib(info.vram_total, 0)} GB`),
     { key: 'vram', max: info.vram_total || rate('vram') }],
+    ['gpu-clock', 'gpu', g.clock_mhz == null ? noReading('Clock', '')
+      : reading('Clock', Math.round(g.clock_mhz), 'MHz', gMax ? g.clock_mhz / gMax * 100 : 0, gMax ? `of ${gMax} MHz` : ''), { key: 'gpu-clock', max: gMax ? gMax / 1000 : rate('gpu-clock') }],
+    ['gpu-fan', 'gpu', g.fan == null ? noReading('Fan', '') : reading('Fan', Math.round(g.fan), '%', g.fan, g.fan === 0 ? 'stopped, normal at low load' : 'of full speed'),
+      { key: 'gpu-fan', max: 100 }],
+    ['gpu-encoder', 'gpu', g.encoder == null ? noReading('Video encoder', '') : reading('Video encoder', g.encoder, '%', g.encoder, g.encoder ? 'recording or streaming' : 'idle'),
+      { key: 'gpu-enc', max: 100 }],
     ['mem-used', 'memory', R.memory.figs[0], R.memory.strip],
     ['mem-commit', 'memory', R.memory.figs[1], { key: 'commit', max: s.ram_commit_limit || rate('commit') }],
     ['mem-paging', 'memory', s.paging == null ? noReading('Paging to disk', '')
       : reading('Paging to disk', Math.round(s.paging), 'reads/s', s.paging / 200 * 100, s.paging < 0.5 ? 'None' : 'reading from disk'),
     { key: 'mem-paging', max: 200, kind: R.memory.strip.kind }],
+    ['mem-pagefile', 'memory', s.page_file_pct == null ? noReading('Page file', '')
+      : reading('Page file', Math.round(s.page_file_pct), '%', s.page_file_pct, s.page_file_peak_pct != null ? `peak ${Math.round(s.page_file_peak_pct)} %` : '', { tick: s.page_file_peak_pct }),
+    { key: 'pagefile', max: 100 }],
     ['disk-active', 'disks', R.disks.figs[0], R.disks.strip],
     ['disk-free', 'disks', R.disks.figs[1], { key: 'disk-free', max: full?.total || 1 }],
     ['disk-read', 'disks', reading('Read', mbs(sumOf(s.drives.map(d => d.read))), 'MB/s', 0, 'all drives', { noBar: true }), { key: 'drives-read', max: rate('drives-read') }],
     ['disk-write', 'disks', reading('Write', mbs(sumOf(s.drives.map(d => d.write))), 'MB/s', 0, 'all drives', { noBar: true }), { key: 'drives-write', max: rate('drives-write') }],
+    ['disk-response', 'disks', !busy ? noReading('Response time', '') : reading('Response time', busy.response_ms.toFixed(1), 'ms', busy.response_ms / (busy.slowMs * 1.25) * 100,
+      `${busy.label} · ${busy.response_ms > busy.slowMs ? 'slow for ' + slowWords(busy) : 'fast'}`, { zone: [80, 20], tone: busy.response_ms > busy.slowMs ? 'warning' : '' }),
+    { key: busy ? 'drive-resp:' + busy.disk : 'resp-none', max: busy ? busy.slowMs * 1.25 : 25, kind: i => (busy && line('drive-resp:' + busy.disk)[i] > busy.slowMs ? 'hw' : '') }],
     ['net-down', 'network', R.network.figs[0], R.network.strip],
     ['net-up', 'network', R.network.figs[1], { key: a ? 'up:' + a.name : 'up-none', max: a?.link_bps ? a.link_bps / 8 : rate('up') }],
     ['net-errors', 'network', reading('Errors', errs, errs === 1 ? 'packet' : 'packets', Math.min(100, errs), 'last 2 minutes', { tone: errs ? 'warning' : '' }),
       { key: a ? 'errors:' + a.name : 'errors-none', max: Math.max(5, ...known(line(a ? 'errors:' + a.name : 'x'))), kind: i => (line('errors:' + a?.name)[i] > 0 ? 'heat' : '') }],
+    ['net-total', 'network', reading('Downloaded', ...scaled(s.net_rx, ['B', 'KB', 'MB', 'GB', 'TB'], 1000), 0, `↑ ${bytes(s.net_tx)} · ${sinceText(info.started)}`, { noBar: true }),
+      { key: 'down', max: rate('down') }],
   ].map(([id, comp, fig, strip]) => ({ id, comp, fig, strip: { kind: () => '', ...strip } }));
 }
 
@@ -1593,12 +1617,12 @@ function overviewReadings(s, rows) {
 function figure(cls) {
   const box = el('div', cls), label = el('span', 'label'), v = el('b'), unit = el('i'), value = el('div', 'value');
   value.append(v, unit);
-  const zone = el('span', 'zone'), fill = el('span', 'fill'), gauge = el('div', 'gauge');
+  const zone = el('span', 'zone'), fill = el('span', 'fill'), tick = el('span', 'tick'), gauge = el('div', 'gauge');
   gauge.setAttribute('aria-hidden', 'true');
-  gauge.append(zone, fill);
+  gauge.append(zone, fill, tick);
   const note = el('span', 'ov-note');
   box.append(label, value, gauge, note);
-  return { box, label, v, unit, zone, fill, gauge, note };
+  return { box, label, v, unit, zone, fill, tick, gauge, note };
 }
 
 function setFigure(f, r) {
@@ -1610,6 +1634,9 @@ function setFigure(f, r) {
   f.fill.style.width = clamp(r.pct || 0, 0, 100).toFixed(1) + '%';
   f.zone.hidden = !r.zone;
   if (r.zone) { f.zone.style.left = r.zone[0].toFixed(1) + '%'; f.zone.style.width = r.zone[1].toFixed(1) + '%'; }
+  // A mark on the bar: a base clock, a peak.
+  f.tick.hidden = r.tick == null;
+  if (r.tick != null) f.tick.style.left = clamp(r.tick, 0, 99).toFixed(1) + '%';
   f.note.textContent = r.note;
 }
 
@@ -1873,16 +1900,28 @@ function renderOverviewPrograms() {
   }));
 }
 
-function renderOverview(s) {
+// The lists a sample brings for the Overview and the widgets, every 3 s: the last ones are kept in between.
+let lastWifi = null;
+function keepDetail(s) {
   const d = s.detail || {};
   if (d.programs) lastPrograms = d.programs;
-  if (d.memory_programs) lastMemPrograms = d.memory_programs;
+  if (d.memory_programs) {
+    lastMemPrograms = d.memory_programs;
+    if (s !== trackedSample) { trackedSample = s; trackGrowth(d.memory_programs); }
+  }
   if (d.memory) lastBreakdown = d.memory;
+  if (d.modules) lastModules = d.modules;
   if (d.gpu_programs) lastGpuPrograms = d.gpu_programs;
   if (d.gpu_engines) lastGpuEngines = d.gpu_engines;
   if (d.drives) lastDriveInfo = d.drives;
+  if (d.disk_programs) lastDiskPrograms = d.disk_programs;
+  if (d.net_programs) lastNetPrograms = d.net_programs;
   if (d.adapters) lastNetDetails = new Map(d.adapters.map(x => [x.name, x]));
+  if (d.wifi) lastWifi = d.wifi;
+}
 
+function renderOverview(s) {
+  keepDetail(s);
   const rows = overviewRows(s);
   ovRows.model = rows;
   const [tone, verdict, why] = overviewSummary(rows);
@@ -1941,7 +1980,8 @@ function go(name) {
   // The sampler adds the page's extra data (processes, modules, adapter details) only while it is open.
   ovView.adding = false;
   closeWidgetOverlays();
-  if (tauri) invoke('set_page', { page: ['overview', 'cpu', 'gpu', 'memory', 'disks', 'network'].includes(page) ? page : '' });
+  // On the Widgets page, the detail of every kind of widget, for the editor and the Add dialog.
+  if (tauri) invoke('set_page', { page: ['overview', 'cpu', 'gpu', 'memory', 'disks', 'network', 'widgets'].includes(page) ? page : '' });
   if (page === 'widgets') listScreens().catch(e => console.error(e));
   if (last) render(last);
 }
@@ -2071,34 +2111,84 @@ async function listScreens() {
 const DESKTOP = new URLSearchParams(location.search).has('desktop');
 const UNIT = 128, GAP = 8;
 // Kinds and their sizes, as main.rs WIDGET_KINDS. A size is units wide by units high.
+// `page` is the page a click opens, for the kinds whose choice does not say.
 const WIDGET_KINDS = {
   card: { name: 'card', sizes: ['m', 'l'], hint: 'What the component is doing, its two lead figures and, large, its last 2 minutes.' },
   reading: { name: 'reading', sizes: ['s', 'm'], hint: 'Any reading of the Overview and, medium, its last 2 minutes.' },
-  health: { name: 'PC health', sizes: ['w'], hint: 'Every component on one line, and the one that needs a look.' },
-  cores: { name: 'Cores', sizes: ['l'], hint: 'Each core, blue by load, with a warm mark when it is hot.' },
-  drives: { name: 'Drives', sizes: ['m', 'l', 'a'], hint: 'Free space on 2, up to 5 or all of your drives, to scale, in the order you choose.' },
-  gaming: { name: 'Gaming', sizes: ['w'], hint: 'Whether the graphics card or one processor thread is at its limit.' },
+  health: { name: 'PC health', sizes: ['w'], page: 'overview', hint: 'Every component on one line, and the one that needs a look.' },
+  cores: { name: 'Cores', sizes: ['l'], page: 'cpu', hint: 'Each core, blue by load or warm by temperature, with a mark when it is hot.' },
+  drives: { name: 'Drives', sizes: ['m', 'l', 'a'], page: 'disks', hint: 'Free space on 2, up to 5 or all of your drives, to scale, in the order you choose.' },
+  gaming: { name: 'Gaming', sizes: ['w'], page: 'gpu', hint: 'Whether the graphics card or one processor thread is at its limit.' },
+  programs: { name: 'Top programs', sizes: ['m', 'l'], hint: 'The programs using a component the most, grouped by name as on its page. Read every 3 s.' },
+  'program-table': { name: 'Every program', sizes: ['w', 'l'], hint: 'Each program’s processor, memory, disk and connections in one table, sorted on the column you choose.' },
+  boost: { name: 'Boost', sizes: ['m'], page: 'cpu', hint: 'The clock against the best boost, and what holds it back: heat, the power limit, or nothing.' },
+  threads: { name: 'Threads', sizes: ['w'], page: 'cpu', hint: 'A bar per thread: one at its limit shows even when the total is low.' },
+  'cpu-power': { name: 'Power and voltage', sizes: ['m'], page: 'cpu', hint: 'Package watts against the power limit, and the voltage the cores ask for.' },
+  engines: { name: 'Engines', sizes: ['m'], page: 'gpu', hint: '3D, compute, copy, video encode and decode.' },
+  'gpu-clocks': { name: 'Clocks and fan', sizes: ['m'], page: 'gpu', hint: 'Core and memory clocks, fan speed and performance state.' },
+  'gpu-power': { name: 'Power limit', sizes: ['m'], page: 'gpu', hint: 'Watts against the card’s limit, and what holds its clock.' },
+  composition: { name: 'Composition', sizes: ['m', 'l'], page: 'memory', hint: 'Where the memory goes: programs, Windows, file cache and free.' },
+  commit: { name: 'Commit and page file', sizes: ['m'], page: 'memory', hint: 'How close Windows is to its memory limit, and the page file’s use.' },
+  modules: { name: 'Modules', sizes: ['m'], page: 'memory', hint: 'Each memory stick, its size and speed.' },
+  activity: { name: 'Drive activity', sizes: ['m', 'l', 'a'], page: 'disks', hint: 'How busy each drive is and how fast it answers, a slow one in amber.' },
+  rw: { name: 'Read and write', sizes: ['m'], page: 'disks', hint: 'Reads above the line, writes below, for all drives or the one you choose.' },
+  'drive-health': { name: 'Drive health', sizes: ['m'], page: 'disks', hint: 'Each drive and the health Windows reports for it.' },
+  traffic: { name: 'Traffic', sizes: ['m', 'l'], page: 'network', hint: 'Download above the line, upload below, on the connection in use.' },
+  adapters: { name: 'Adapters', sizes: ['m', 'l'], page: 'network', hint: 'Each network adapter, its link speed and its traffic.' },
+  connection: { name: 'Connection', sizes: ['m'], page: 'network', hint: 'The local address, the gateway and the DNS servers.' },
+  'data-used': { name: 'Data used', sizes: ['s'], page: 'network', hint: 'Downloaded and uploaded since Corelume started.' },
+  wifi: { name: 'Wi-Fi', sizes: ['s'], page: 'network', hint: 'Signal strength, band and link speed.' },
+  streaming: { name: 'Streaming', sizes: ['w'], page: 'gpu', hint: 'The video encoder, the upload and the card: what would drop frames first.' },
+  temperatures: { name: 'Temperatures', sizes: ['w'], page: 'overview', hint: 'The processor, its hottest core and the graphics card, each against its limit.' },
+  alerts: { name: 'Recent alerts', sizes: ['m', 'l'], page: 'overview', hint: 'What needed a look while the widgets were on, and for how long.' },
+  power: { name: 'Power', sizes: ['m'], page: 'overview', hint: 'What the processor and the graphics card draw, and the energy since Corelume started.' },
+  battery: { name: 'Battery', sizes: ['s', 'm'], page: 'overview', hint: 'Charge, plugged in or not, and the time left.' },
+  uptime: { name: 'Uptime', sizes: ['s'], page: 'overview', hint: 'Time since Windows started.' },
 };
 const SPANS = { s: [1, 1], m: [2, 1], l: [2, 2], w: [4, 1] };
-// The All size of the drives widget: medium wide, a unit higher for each few volumes. 51 px is
-// its padding, border and head (and a gap), 33 px a volume's row (.wd-drive and its gap).
-const volumeCount = () => last?.disks.length ?? 0;
-const spanOf = w => (w.size === 'a' ? [2, Math.max(1, Math.ceil((51 + 33 * volumeCount()) / (UNIT + GAP)))] : SPANS[w.size] || SPANS.m);
+// The volumes the drives widget lists: all, the internal or the removable ones. Removable: what
+// Windows calls removable, or a volume of a drive plugged in by USB or as a memory card.
+function volumesOf(w, s = last) {
+  const bus = v => lastDriveInfo?.find(i => i.disk === s.drives.find(d => d.mounts.includes(v.mount))?.disk)?.bus;
+  return (s?.disks || []).filter(v => !w.which || (w.which === 'removable') === (v.removable || ['USB', 'SD'].includes(bus(v))));
+}
+// The All size: medium wide, a unit higher for each few rows. 51 px is its padding, border and
+// head (and a gap), 33 px a row (a volume of the drives widget, a drive of the activity widget).
+const rowsOf = w => (w.kind === 'activity' ? last?.drives.length ?? 0 : volumesOf(w).length);
+const spanOf = w => (w.size === 'a' ? [2, Math.max(1, Math.ceil((51 + 33 * rowsOf(w)) / (UNIT + GAP)))] : SPANS[w.size] || SPANS.m);
+// What decides the All sizes, for the layouts' keys.
+const allRows = list => list.map(w => (w.size === 'a' ? rowsOf(w) : 0)).join();
 const SIZE_NAMES = { s: 'Small', m: 'Medium', l: 'Large', w: 'Wide', a: 'All' };
 const BLURBS = { 'card-m': 'two figures', 'card-l': 'verdict and history', 'reading-s': 'one reading', 'reading-m': 'one reading and history',
   'health-w': 'every component', 'cores-l': 'every core', 'drives-m': 'the 2 fullest', 'drives-l': 'up to 5', 'drives-a': 'every drive, grows to fit',
-  'gaming-w': 'card or processor' };
+  'gaming-w': 'card or processor', 'programs-m': 'the top 3', 'programs-l': 'the top 6', 'program-table-w': '3 programs, every column',
+  'program-table-l': '8 programs, every column', 'boost-m': 'clock and what holds it', 'threads-w': 'every thread', 'cpu-power-m': 'watts and voltage',
+  'engines-m': 'each engine', 'gpu-clocks-m': 'clocks, fan, state', 'gpu-power-m': 'watts against the limit', 'composition-m': 'where it goes',
+  'composition-l': 'where it goes, in detail', 'commit-m': 'commit and page file', 'modules-m': 'each stick', 'activity-m': '2 drives',
+  'activity-l': 'up to 4, with history', 'activity-a': 'every drive, grows to fit', 'rw-m': 'both rates, 2 minutes', 'drive-health-m': 'each drive',
+  'traffic-m': 'both directions', 'traffic-l': 'both directions, peaks', 'adapters-m': '2 adapters', 'adapters-l': 'up to 5',
+  'connection-m': 'addresses', 'data-used-s': 'since start', 'wifi-s': 'signal', 'streaming-w': 'encoder, upload, card', 'temperatures-w': 'every temperature',
+  'alerts-m': 'the last 3', 'alerts-l': 'the last 5, in detail', 'power-m': 'processor and card', 'battery-s': 'charge', 'battery-m': 'charge and time',
+  'uptime-s': 'since Windows started' };
 // The drives widget's orders, as main.rs DRIVE_ORDERS: its `of`, the menu's words, the sort.
 const DRIVE_ORDERS = [['', 'Fullest first', (a, b) => usedOf(b) - usedOf(a)], ['emptiest', 'Emptiest first', (a, b) => usedOf(a) - usedOf(b)],
   ['name', 'By letter', (a, b) => a.mount.localeCompare(b.mount, undefined, { numeric: true })]];
 // What the Add gallery offers under each tab, and the presets: [kind, of, size].
 const GALLERY = {
-  cpu: [['card', 'cpu', 'm'], ['card', 'cpu', 'l'], ['reading', 'cpu-temp', 's'], ['reading', 'cpu-power', 'm'], ['cores', '', 'l']],
-  gpu: [['card', 'gpu', 'm'], ['card', 'gpu', 'l'], ['reading', 'gpu-temp', 's'], ['reading', 'gpu-vram', 'm'], ['gaming', '', 'w']],
-  memory: [['card', 'memory', 'm'], ['card', 'memory', 'l'], ['reading', 'mem-used', 's'], ['reading', 'mem-paging', 'm']],
-  disks: [['card', 'disks', 'm'], ['card', 'disks', 'l'], ['drives', '', 'm'], ['drives', '', 'l'], ['drives', '', 'a'], ['reading', 'disk-free', 's'], ['reading', 'disk-read', 'm']],
-  network: [['card', 'network', 'm'], ['card', 'network', 'l'], ['reading', 'net-down', 's'], ['reading', 'net-up', 'm']],
-  several: [['health', '', 'w'], ['gaming', '', 'w']],
+  cpu: [['card', 'cpu', 'm'], ['card', 'cpu', 'l'], ['reading', 'cpu-temp', 's'], ['reading', 'cpu-thread', 's'], ['reading', 'cpu-power', 'm'], ['cores', '', 'l'],
+    ['cores', 'temp', 'l'], ['programs', 'cpu', 'm'], ['programs', 'cpu', 'l'], ['boost', '', 'm'], ['cpu-power', '', 'm'], ['threads', '', 'w']],
+  gpu: [['card', 'gpu', 'm'], ['card', 'gpu', 'l'], ['reading', 'gpu-temp', 's'], ['reading', 'gpu-fan', 's'], ['reading', 'gpu-vram', 'm'], ['gaming', '', 'w'],
+    ['programs', 'gpu', 'm'], ['programs', 'gpu', 'l'], ['engines', '', 'm'], ['gpu-clocks', '', 'm'], ['gpu-power', '', 'm']],
+  memory: [['card', 'memory', 'm'], ['card', 'memory', 'l'], ['reading', 'mem-used', 's'], ['reading', 'mem-pagefile', 's'], ['reading', 'mem-paging', 'm'],
+    ['composition', '', 'm'], ['composition', '', 'l'], ['programs', 'memory', 'm'], ['programs', 'memory', 'l'], ['commit', '', 'm'], ['modules', '', 'm']],
+  disks: [['card', 'disks', 'm'], ['card', 'disks', 'l'], ['drives', '', 'm'], ['drives', '', 'l'], ['drives', '', 'a'], ['reading', 'disk-free', 's'],
+    ['reading', 'disk-response', 's'], ['reading', 'disk-read', 'm'], ['activity', '', 'm'], ['activity', '', 'l'], ['activity', '', 'a'], ['rw', '', 'm'],
+    ['programs', 'disks', 'm'], ['programs', 'disks', 'l'], ['drive-health', '', 'm']],
+  network: [['card', 'network', 'm'], ['card', 'network', 'l'], ['reading', 'net-down', 's'], ['reading', 'net-total', 's'], ['reading', 'net-up', 'm'],
+    ['traffic', '', 'm'], ['traffic', '', 'l'], ['adapters', '', 'm'], ['adapters', '', 'l'], ['connection', '', 'm'], ['programs', 'network', 'm'],
+    ['programs', 'network', 'l'], ['data-used', '', 's'], ['wifi', '', 's']],
+  several: [['health', '', 'w'], ['gaming', '', 'w'], ['temperatures', '', 'w'], ['streaming', '', 'w'], ['program-table', '', 'w'], ['program-table', '', 'l'],
+    ['alerts', '', 'm'], ['alerts', '', 'l'], ['power', '', 'm'], ['battery', '', 's'], ['battery', '', 'm'], ['uptime', '', 's']],
 };
 // Presets: ready-made sets, each with the arrangement it is drawn for.
 const PRESETS = [
@@ -2130,19 +2220,20 @@ const PRESETS = [
     about: 'One low row of small readings, to run along the top or the bottom of the screen.' },
 ];
 const widgetOf = ([kind, of, size]) => ({ kind, of, size });
-const sameWidget = (a, b) => a.kind === b.kind && a.of === b.of && a.size === b.size;
+const sameWidget = (a, b) => a.kind === b.kind && a.of === b.of && a.size === b.size && (a.which || '') === (b.which || '');
 const units = n => n * UNIT + Math.max(0, n - 1) * GAP;
 const compName = id => COMPONENTS.find(([c]) => c === id)?.[1] ?? '';
-// The page a click opens: the card's or reading's component, the Overview for PC health.
-const pageOf = w => (w.kind === 'card' ? w.of
+// The page a click opens: the component of a card, a reading or a list, else the kind's page.
+const pageOf = w => (w.kind === 'card' || w.kind === 'programs' ? w.of
   : w.kind === 'reading' ? { cpu: 'cpu', gpu: 'gpu', mem: 'memory', disk: 'disks', net: 'network' }[w.of.split('-')[0]]
-    : { health: 'overview', cores: 'cpu', drives: 'disks', gaming: 'gpu' }[w.kind]);
+    : w.kind === 'program-table' ? { memory: 'memory', disks: 'disks', network: 'network' }[w.of] || 'cpu' : WIDGET_KINDS[w.kind].page);
 
 function widgetName(w, readings) {
   if (w.kind === 'card') return `${compName(w.of)} card`;
   // "Processor power", but "Disks C: free": a drive letter keeps its capital.
   const label = readings.find(r => r.id === w.of)?.fig.label.replace(/^[A-Z](?=[a-z])/, c => c.toLowerCase());
   if (w.kind === 'reading') return `${compName(pageOf(w))} ${label ?? 'reading'}`;
+  if (w.kind === 'programs') return `${compName(w.of)} ${w.of === 'network' ? 'programs' : 'top programs'}`;
   return WIDGET_KINDS[w.kind].name;
 }
 
@@ -2215,6 +2306,7 @@ function paintMarks(strip, st) {
 
 // What every widget reads in one second: the Overview's rows, readings and summary.
 function widgetContext(s) {
+  keepDetail(s);
   const rows = overviewRows(s);
   return { s, rows, byId: Object.fromEntries(rows.map(r => [r.id, r])), readings: overviewReadings(s, rows), summary: overviewSummary(rows) };
 }
@@ -2313,7 +2405,10 @@ function makeWidget(w) {
       }
     };
   } else if (w.kind === 'cores') {
-    const end = el('span', 'end'), box = el('div', 'wd-cores'), note = el('span', 'ov-note'), strip = marks(60);
+    // By load: blue, a warm mark on a hot core. By temperature: warmer the hotter, on a 40 °C to TjMax scale.
+    const byTemp = w.of === 'temp', TJ = info.tjmax ?? 100;
+    const end = el('span', 'end'), box = el('div', 'wd-cores'), note = el('span', 'ov-note'), strip = marks(60), scale = el('div', 'wd-scale');
+    scale.append(el('span', null, tempText(40)), el('span', null, `limit ${tempText(TJ)}`));
     head.append(icon, el('span', null, 'Processor'), el('b', null, 'Cores'), end);
     const names = coreNames(info.cores), cells = info.cores.map(() => el('i'));
     const section = (label, sets) => {
@@ -2331,19 +2426,28 @@ function makeWidget(w) {
       info.cores.forEach((c, i) => { if (c.kind === 'E') clusters.set(c.cluster, [...(clusters.get(c.cluster) || []), i]); });
       section('E-cores, by cluster', [...clusters.values()]);
     } else section('Cores', [info.cores.map((_, i) => i)]);
-    root.append(head, box, note, strip);
+    if (byTemp) box.querySelectorAll('.wd-cells').forEach(r => r.classList.add('temp'));
+    root.append(...(byTemp ? [head, box, scale, note, strip] : [head, box, note, strip]));
     update = ({ s, byId }) => {
       const loads = info.cores.map(c => coreLoad(s, c));
-      let busiest = 0, hottest = null;
+      let busiest = 0, hottest = null, warmest = null;
       info.cores.forEach((c, i) => {
         const t = s.core_temps[i], hot = t != null && t >= cpuLimits[1];
         cells[i].style.setProperty('--v', Math.round(12 + loads[i] * 0.88) + '%');
+        cells[i].style.setProperty('--h', (t == null ? 0 : 15 + clamp((t - 40) / (TJ - 40), 0, 1) * 85).toFixed(0) + '%');
         cells[i].classList.toggle('hot', hot);
         cells[i].title = `${names[i]} · ${Math.round(loads[i])} %` + (t != null ? ` · ${tempText(t)}` : '');
         if (loads[i] > loads[busiest]) busiest = i;
         if (hot && (hottest == null || t > s.core_temps[hottest])) hottest = i;
+        if (t != null && (warmest == null || t > s.core_temps[warmest])) warmest = i;
       });
       tone(hottest != null ? 'heat' : '');
+      if (byTemp) {
+        end.textContent = s.cpu_temp != null ? tempText(s.cpu_temp) : '';
+        note.textContent = warmest == null ? 'Core temperatures need the sensor helper' : `Hottest: ${names[warmest]} at ${tempText(s.core_temps[warmest])}`;
+        paintMarks(strip, { key: 'cpu-temp', max: TJ, kind: () => '' });
+        return;
+      }
       end.textContent = Math.round(s.cpu) + ' %';
       const mhz = s.core_clocks[busiest];
       note.textContent = hottest != null ? `Hot: ${names[hottest]} at ${tempText(s.core_temps[hottest])}`
@@ -2359,19 +2463,20 @@ function makeWidget(w) {
     if (w.size === 'a') root.style.height = units(spanOf(w)[1]) + 'px';
     const order = (DRIVE_ORDERS.find(([id]) => id === w.of) || DRIVE_ORDERS[0])[2];
     update = ({ s, byId }) => {
-      const vols = [...s.disks].sort(order);
+      const vols = volumesOf(w, s).sort(order);
       const shown = w.size === 'a' ? vols : vols.slice(0, w.size === 'l' ? 5 : 2);
       // The fullest of all, shown or not: an order must not hide a drive running out of room.
       const worst = Math.max(0, ...vols.map(usedOf));
       tone(worst >= 0.97 ? 'heat' : worst >= 0.9 ? 'full' : '');
-      list.replaceChildren(...shown.map(v => {
+      if (!vols.length) list.replaceChildren(el('span', 'ov-note', w.which ? `No ${w.which} drive plugged in` : 'No drive'));
+      else list.replaceChildren(...shown.map(v => {
         const used = usedOf(v), row = el('div', 'wd-drive'), lineEl = el('div', 'wd-drive-line'), f = figure('x');
         lineEl.append(el('b', null, v.mount), el('span', null, `${tb(v.free)} free` + (used >= 0.9 ? ' · almost full' : '')), el('span', 'of', `of ${tb(v.total)}`));
         setFigure(f, reading('', '', '', used * 100, '', { zone: [90, 10], tone: used >= 0.97 ? 'serious' : used >= 0.9 ? 'warning' : '' }));
         row.append(lineEl, f.gauge);
         return row;
       }));
-      spec.textContent = byId.disks.spec + (vols.length > shown.length ? ` · ${vols.length - shown.length} more` : '');
+      spec.textContent = [w.which ? capital(w.which) : byId.disks.spec, vols.length > shown.length && `${vols.length - shown.length} more`].filter(Boolean).join(' · ');
       const a = byId.disks.figs[0];
       note.textContent = a.value === '–' ? '' : `${a.label} ${a.value} ${a.unit} · ${a.note}`;
       if (w.size === 'l') paintMarks(strip, byId.disks.strip);
@@ -2399,11 +2504,626 @@ function makeWidget(w) {
       verdict.textContent = v;
       why.textContent = y;
     };
+  } else if (BUILD[w.kind]) {
+    update = BUILD[w.kind](w, { root, head, icon, tone, marks });
   }
   root.widget = w;
   root.update = update;
   return root;
 }
+
+// ----- the other kinds: one builder each, given the widget and its parts, returning its update -----
+
+// Rates and times in short words.
+const mbShort = b => { const v = b / 1e6; return v >= 10 ? String(Math.round(v)) : v.toFixed(1); };
+const clockText = ms => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+const sameDay = ms => new Date(ms).toDateString() === new Date().toDateString();
+// "since 08:12", or "since Mon 08:12" when that was another day.
+const sinceText = ms => 'since ' + (sameDay(ms) ? '' : new Date(ms).toLocaleDateString('en-US', { weekday: 'short' }) + ' ') + clockText(ms);
+const durationText = secs => {
+  const m = Math.round(secs / 60);
+  return secs < 60 ? Math.round(secs) + ' s' : m < 60 ? m + ' min' : Math.floor(m / 60) + ' h' + (m % 60 ? ` ${m % 60} min` : '');
+};
+
+// The head most kinds share: the component, the title, then an optional part, and a figure at the end.
+function titled(k, comp, title, sub) {
+  const end = el('span', 'end');
+  k.head.append(k.icon, ...(comp ? [el('span', null, comp)] : []), el('b', null, title), ...(sub ? [sub] : []), end);
+  return end;
+}
+
+const say = (box, words) => box.replaceChildren(el('span', 'ov-note', words));
+
+// Rows of a list: a name with a small note, a figure on the right, a bar under them.
+function barRows(box, rows) {
+  box.replaceChildren(...rows.map(r => {
+    const row = el('div', 'wl-row'), name = el('b', null, r.name), gauge = el('div', 'gauge'), fill = el('span', 'fill' + (r.tone ? ' ' + r.tone : ''));
+    if (r.small) name.append(' ', el('small', null, r.small));
+    gauge.setAttribute('aria-hidden', 'true');
+    fill.style.width = clamp(r.pct || 0, 0, 100).toFixed(1) + '%';
+    gauge.append(fill);
+    row.append(name, el('span', null, r.value), gauge);
+    row.title = r.title || '';
+    return row;
+  }));
+}
+
+// Pairs of a definition list: [name, value, class of the value].
+function pairRows(box, pairs) {
+  box.replaceChildren(...pairs.flatMap(([k, v, cls]) => [el('dt', null, k), el('dd', cls || null, v)]));
+}
+
+function figures(n, cls = 'wd-figs') {
+  const grid = el('div', cls), list = Array.from({ length: n }, () => figure('wd-fig'));
+  grid.append(...list.map(f => f.box));
+  return [grid, list];
+}
+
+// The programs lists, by component: the list, each row's figure and bar value, the head's total,
+// the large size's note, and what to say when there is no list or nobody in it.
+const PROGRAM_LISTS = {
+  cpu: s => ({ list: lastPrograms?.toSorted((a, b) => b.cpu - a.cpu), value: p => p.cpu.toFixed(1) + ' %', v: p => p.cpu, total: Math.round(s.cpu) + ' %',
+    note: n => `${n} programs · grouped by name, as on the page` }),
+  gpu: s => ({ list: lastGpuPrograms?.toSorted((a, b) => gpuOf(b) - gpuOf(a)), value: p => `${Math.round(gpuOf(p))} % · ${memSize(p.mem)}`, v: gpuOf,
+    small: p => (gpuOf(p) >= 0.5 ? ENGINE_NAMES[topEngine(p.engines)] : ''), total: s.gpu?.load != null ? Math.round(s.gpu.load) + ' %' : '',
+    note: () => (s.gpu?.vram_used != null && info.vram_total ? `Video memory ${gib(s.gpu.vram_used)} of ${gib(info.vram_total, 0)} GB` : ''),
+    none: 'No program uses the card', missing: info.gpu_error }),
+  memory: s => ({ list: lastMemPrograms?.toSorted((a, b) => b.ram - a.ram), value: p => memSize(p.ram), v: p => p.ram, total: `${gib(s.ram_used)} GB in use`,
+    note: n => {
+      const [p, g] = (lastMemPrograms || []).map(x => [x, growthOf(x)]).filter(([, g]) => g >= 50 * 2 ** 20).sort((a, b) => b[1] - a[1])[0] || [];
+      return p ? `${programName(p)} has grown ${memSize(g)} in 2 minutes` : `${n} programs · private memory`;
+    } }),
+  disks: () => ({ list: lastDiskPrograms?.filter(p => p.read + p.write > 0).toSorted((a, b) => b.read + b.write - a.read - a.write),
+    value: p => `${mbShort(p.read)} read · ${mbShort(p.write)} write`, v: p => p.read + p.write,
+    total: lastDiskPrograms ? mbShort(sumOf(lastDiskPrograms.map(p => p.read + p.write))) + ' MB/s' : '',
+    note: () => 'In MB/s, all drives together', none: 'No program is reading or writing',
+    missing: info.admin ? 'Measuring…' : 'Needs the sensor helper' }),
+  network: () => ({ list: lastNetPrograms?.toSorted((a, b) => b.connections - a.connections), value: p => `${p.connections} connection${p.connections === 1 ? '' : 's'}`,
+    v: p => p.connections, total: lastNetPrograms ? sumOf(lastNetPrograms.map(p => p.connections)) + ' connections' : '',
+    note: n => `${n} programs · connections, not bytes`, none: 'No program holds a connection' }),
+};
+
+// What colours the cores, the order of the drive activity and of the table of every program, as
+// main.rs CORE_COLOURS, ACTIVITY_ORDERS and TABLE_ORDERS; the volumes of the drives widget (DRIVE_WHICH).
+const CORE_COLOURS = [['', 'Load'], ['temp', 'Temperature']];
+const ACTIVITY_ORDERS = [['', 'Busiest first', (a, b) => b.active - a.active], ['fullest', 'Fullest first', (a, b) => b.fullest - a.fullest],
+  ['emptiest', 'Emptiest first', (a, b) => a.fullest - b.fullest], ['name', 'By letter', (a, b) => a.label.localeCompare(b.label, undefined, { numeric: true })]];
+const TABLE_ORDERS = [['', 'Processor'], ['memory', 'Memory'], ['disks', 'Disk'], ['network', 'Connections']];
+const DRIVE_WHICH = [['', 'All drives'], ['internal', 'Internal only'], ['removable', 'Removable only']];
+
+// Recent alerts: each warm or grey verdict of the Overview's rows while the widgets run, kept in
+// the page storage both windows share, so the Widgets page shows what the desktop saw. The
+// desktop window writes it; a verdict that comes back within a minute continues its alert.
+const ALERTS_KEY = 'corelume-alerts';
+let alertLog = null;
+function readAlerts() {
+  try { return JSON.parse(localStorage.getItem(ALERTS_KEY)); } catch { return null; }
+}
+
+function trackAlerts(rows) {
+  const now = Date.now();
+  if (!alertLog) {
+    alertLog = readAlerts() || { since: now, list: [] };
+    // Alerts open when Corelume last stopped: their end is not known.
+    for (const a of alertLog.list) a.until ??= a.at;
+  }
+  let changed = false;
+  for (const r of rows) {
+    const open = alertLog.list.find(a => a.comp === r.id && a.until == null);
+    const warm = ['heat', 'full', 'power'].includes(r.tone);
+    // "Held at the heat limit for 12 s" counts up each second: the alert keeps its words. The
+    // Disks verdicts start with a drive's name, which keeps its capital.
+    const verdict = r.verdict.replace(/ for \d+ s$/, '');
+    const what = `${r.name}: ` + (r.id !== 'disks' && /^[A-Z][a-z]/.test(verdict) ? verdict[0].toLowerCase() + verdict.slice(1) : verdict);
+    if (open && (!warm || open.what !== what)) {
+      open.until = now;
+      changed = true;
+    }
+    if (!warm || (open && open.what === what)) continue;
+    const back = alertLog.list.find(a => a.comp === r.id && a.what === what && now - a.until < 60e3);
+    if (back) back.until = null;
+    else alertLog.list.unshift({ comp: r.id, tone: r.tone, what, why: r.why, at: now, until: null });
+    changed = true;
+  }
+  if (!changed) return;
+  // The last 20, of the last 24 hours.
+  alertLog.list = alertLog.list.filter(a => a.until == null || now - a.until < 864e5).slice(0, 20);
+  try { localStorage.setItem(ALERTS_KEY, JSON.stringify(alertLog)); } catch { /* full or blocked: the log lives in memory */ }
+}
+
+const BUILD = {
+  programs(w, k) {
+    const end = titled(k, compName(w.of), w.of === 'network' ? 'Programs' : 'Top programs');
+    const list = el('div', 'wl' + (w.size === 'l' ? '' : ' tight')), note = el('span', 'ov-note end'), n = w.size === 'l' ? 6 : 3;
+    k.root.append(...(w.size === 'l' ? [k.head, list, note] : [k.head, list]));
+    return ({ s }) => {
+      const p = PROGRAM_LISTS[w.of](s);
+      end.textContent = p.total;
+      note.textContent = p.list ? p.note(p.list.length) : '';
+      if (!p.list) return say(list, p.missing || 'Reading the programs…');
+      const shown = p.list.slice(0, n), top = Math.max(1e-9, ...shown.map(p.v));
+      if (!shown.length) return say(list, p.none || 'Nothing to show');
+      barRows(list, shown.map(x => ({ name: programName(x), small: p.small ? (w.size === 'l' ? p.small(x) : '') : x.count > 1 ? '×' + x.count : '',
+        value: p.value(x), pct: p.v(x) / top * 100 })));
+    };
+  },
+
+  'program-table'(w, k) {
+    const sub = el('span');
+    titled(k, '', 'Top programs', sub);
+    const table = el('div', 'ptab'), n = w.size === 'l' ? 8 : 3;
+    const heads = w.size === 'l' ? ['Program', 'CPU', 'Memory', 'Disk', 'Conn.'] : ['Program', 'Processor', 'Memory', 'Disk', 'Connections'];
+    k.root.append(k.head, table);
+    return () => {
+      const at = Math.max(0, TABLE_ORDERS.findIndex(([id]) => id === w.of));
+      sub.textContent = 'by ' + TABLE_ORDERS[at][1].toLowerCase();
+      const lists = [lastPrograms, lastMemPrograms, lastDiskPrograms, lastNetPrograms];
+      const key = p => programName(p).toLowerCase(), maps = lists.map(l => new Map((l || []).map(p => [key(p), p])));
+      const value = [p => p.cpu, p => p.ram, p => p.read + p.write, p => p.connections][at];
+      if (!lists[at]) return say(table, at === 2 && !info.admin ? 'Disk use needs the sensor helper' : 'Reading the programs…');
+      const rows = lists[at].toSorted((a, b) => value(b) - value(a)).slice(0, n).map(p => {
+        const [c, m, d, t] = maps.map(x => x.get(key(p)));
+        return [programName(p), c ? c.cpu.toFixed(1) + ' %' : '–', m ? memSize(m.ram) : '–', d && d.read + d.write > 0 ? mbShort(d.read + d.write) + ' MB/s' : '–', t ? String(t.connections) : '–'];
+      });
+      table.replaceChildren(...heads.map((h, i) => el('span', i ? 'th' : 'th name', h)), ...rows.flatMap(r => r.map((v, i) => el(i ? 'span' : 'b', null, v))));
+    };
+  },
+
+  boost(w, k) {
+    titled(k, 'Processor', 'Boost');
+    const f = figure('wd-fig');
+    k.root.append(k.head, f.box);
+    return ({ s }) => {
+      const main = line('cpu-main-clock').at(-1), now = main ?? s.clock_ghz;
+      const maxG = info.cpu_max_mhz && info.cpu_max_mhz / 1000, baseG = info.cpu_base_mhz && info.cpu_base_mhz / 1000;
+      const lim = info.temp_error ? null : s.cpu_limit;
+      k.tone(lim === 'heat' ? 'heat' : lim === 'power' ? 'power' : '');
+      const why = info.temp_error ? 'its limits need the sensor helper' : lim === 'heat' ? 'held back by heat' : lim === 'power' ? 'held back by its power limit' : 'boosting freely';
+      setFigure(f, now == null ? noReading('Clock', 'no clock reading')
+        : reading(main != null && isHybrid() ? 'P-cores, average' : 'Average clock', now.toFixed(2), 'GHz', maxG ? now / maxG * 100 : 0, (maxG ? `of ${maxG.toFixed(1)} GHz · ` : '') + why,
+          { tone: lim === 'power' ? 'muted' : lim === 'heat' ? 'serious' : '', tick: baseG && maxG ? baseG / maxG * 100 : null, noBar: !maxG }));
+    };
+  },
+
+  threads(w, k) {
+    const end = titled(k, 'Processor', 'Threads');
+    const bars = el('div', 'wd-threads'), note = el('span', 'ov-note');
+    bars.setAttribute('aria-hidden', 'true');
+    const names = coreNames(info.cores), cores = info.cores.map((c, i) => [c, i]);
+    // The main cores' threads, then the E-cores', each named after its core.
+    const order = [...cores.filter(([c]) => c.kind !== 'E'), ...cores.filter(([c]) => c.kind === 'E')]
+      .flatMap(([c, i]) => c.threads.map((th, t) => ({ th, e: c.kind === 'E', name: names[i] + (c.threads.length > 1 ? ' thread ' + (t + 1) : '') })));
+    const cells = order.map((t, n) => el('i', [t.e && 'e', t.e && n && !order[n - 1].e && 'first'].filter(Boolean).join(' ') || null));
+    bars.append(...cells);
+    k.root.append(k.head, bars, note);
+    return ({ s }) => {
+      let top = order[0];
+      order.forEach((t, n) => {
+        const v = s.threads[t.th] ?? 0;
+        cells[n].style.height = clamp(v, 4, 100).toFixed(1) + '%';
+        cells[n].classList.toggle('hw', v >= 90);
+        if (v > (s.threads[top.th] ?? 0)) top = t;
+      });
+      const v = Math.round(s.threads[top.th] ?? 0);
+      end.textContent = `${s.threads.length} threads · processor at ${Math.round(s.cpu)} %`;
+      note.textContent = v >= 90 && s.cpu < 50 ? `${top.name} at ${v} %: a game or app limited by one thread`
+        : `Busiest: ${top.name} at ${v} %` + (isHybrid() ? ' · E-cores lighter' : '');
+    };
+  },
+
+  'cpu-power'(w, k) {
+    const end = titled(k, 'Processor', 'Power');
+    const [grid, f] = figures(2);
+    k.root.append(k.head, grid);
+    return ({ s }) => {
+      const pw = s.cpu_power, pl1 = s.cpu_pl1, top = s.cpu_pl2 ?? pl1, at = pw != null && pl1 != null && pw >= pl1 - 1;
+      end.textContent = pl1 ? `PL1 ${Math.round(pl1)} W` : '';
+      k.tone(at ? 'power' : '');
+      setFigure(f[0], pw == null ? noReading('Package', 'needs the sensor helper')
+        : reading('Package', Math.round(pw), 'W', top ? pw / top * 100 : 0, pl1 == null ? '' : at ? 'at its sustained limit' : 'below its limit',
+          { tick: pl1 && s.cpu_pl2 ? pl1 / s.cpu_pl2 * 100 : null, tone: at ? 'muted' : '', noBar: !top }));
+      setFigure(f[1], s.cpu_vid == null ? noReading('Core voltage', '') : reading('Core voltage', s.cpu_vid.toFixed(2), 'V', s.cpu_vid / 1.5 * 100, 'asked for (VID)'));
+    };
+  },
+
+  engines(w, k) {
+    titled(k, 'Graphics', 'Engines');
+    const keys = Object.keys(ENGINE_NAMES), short = { d3: '3D', compute: 'Compute', copy: 'Copy', encode: 'Encode', decode: 'Decode' };
+    const [grid, f] = figures(keys.length, 'wd-engines'), note = el('span', 'ov-note end');
+    keys.forEach((key, i) => { f[i].box.title = ENGINE_NAMES[key]; });
+    k.root.append(k.head, grid, note);
+    return ({ s }) => {
+      const g = info.gpu_error ? null : s.gpu, e = lastGpuEngines || { encode: g?.encoder, decode: g?.decoder };
+      keys.forEach((key, i) => setFigure(f[i], e[key] == null ? noReading(short[key], '') : reading(short[key], Math.round(e[key]), '%', e[key], '')));
+      const v = key => e[key] ?? 0;
+      note.textContent = !g && !lastGpuEngines ? info.gpu_error || 'No graphics card readings'
+        : v('d3') > 40 && v('encode') > 5 ? 'Encoding video while a game runs' : v('d3') > 40 ? 'A game or 3D app is running'
+          : v('encode') > 5 ? 'Encoding video' : v('decode') > 5 ? 'Decoding video' : v('compute') > 40 ? 'Running compute work'
+            : lastGpuEngines ? 'Engines idle' : 'Reading the other engines…';
+    };
+  },
+
+  'gpu-clocks'(w, k) {
+    const end = titled(k, 'Graphics', 'Clocks and fan');
+    const [grid, f] = figures(2);
+    k.root.append(k.head, grid);
+    return ({ s }) => {
+      const g = info.gpu_error ? null : s.gpu, r = info.gpu_rated || {};
+      end.textContent = g?.pstate != null ? 'P' + g.pstate : '';
+      end.title = g?.pstate != null ? `Performance state P${g.pstate}: P0 is full speed` : '';
+      setFigure(f[0], g?.clock_mhz == null ? noReading('Core clock', info.gpu_error ? 'no readings' : '')
+        : reading('Core clock', Math.round(g.clock_mhz), 'MHz', r.max_clock_mhz ? g.clock_mhz / r.max_clock_mhz * 100 : 0,
+          [r.max_clock_mhz && `of ${r.max_clock_mhz}`, g.mem_clock_mhz != null && `memory ${g.mem_clock_mhz}`].filter(Boolean).join(' · '), { noBar: !r.max_clock_mhz }));
+      setFigure(f[1], g?.fan == null ? noReading('Fan', '') : reading('Fan', Math.round(g.fan), '%', g.fan, g.fan === 0 ? 'stopped, normal at low load' : 'of full speed'));
+    };
+  },
+
+  'gpu-power'(w, k) {
+    titled(k, 'Graphics', 'Power limit');
+    const f = figure('wd-fig');
+    k.root.append(k.head, f.box);
+    return ({ s }) => {
+      const g = info.gpu_error ? null : s.gpu, PL = g?.power_limit_w, kind = heldKind(g?.held_by);
+      const why = kind === 'heat' ? 'the clock is held by heat' : kind === 'hw' ? 'slowed down by the hardware' : kind === 'power' ? 'the clock is held by the power limit'
+        : g?.held_by?.includes('clock setting') ? 'held by a clock setting' : g?.power_w != null && PL && g.power_w < PL * 0.9 ? 'room to spare' : 'near its limit';
+      k.tone(kind === 'heat' || kind === 'hw' ? 'heat' : kind === 'power' ? 'power' : '');
+      setFigure(f, g?.power_w == null ? noReading('Board power', info.gpu_error ? 'no readings' : '')
+        : reading('Board power', Math.round(g.power_w), 'W', PL ? g.power_w / PL * 100 : 0, (PL ? `of ${Math.round(PL)} W · ` : '') + why,
+          { tone: kind === 'power' ? 'muted' : kind === 'heat' || kind === 'hw' ? 'serious' : '', noBar: !PL }));
+    };
+  },
+
+  composition(w, k) {
+    const end = titled(k, 'Memory', 'Composition'), L = w.size === 'l';
+    const verdict = el('div', 'wd-verdict'), bar = el('div', 'wd-stack'), legend = el('div', 'wd-legend' + (L ? ' one' : '')), note = el('span', 'ov-note end');
+    bar.setAttribute('aria-hidden', 'true');
+    // Medium: the four parts that tell the story, in short words.
+    const SHORT = { programs: 'Programs', cache: 'File cache', windows: 'Windows', free: 'Free' };
+    const parts = L ? PARTS : Object.keys(SHORT).map(id => PARTS.find(p => p.id === id));
+    const cells = PARTS.map(p => el('i', 'part-' + p.id));
+    bar.append(...cells);
+    const values = parts.map(p => {
+      const item = el('div', 'part-' + p.id), name = el('span'), v = el('em', null, '–');
+      name.append(el('i'), L ? p.label : SHORT[p.id]);
+      item.append(name, v);
+      legend.append(item);
+      return v;
+    });
+    k.root.append(...(L ? [k.head, verdict, bar, legend, note] : [k.head, bar, legend]));
+    return ({ s }) => {
+      const b = lastBreakdown;
+      end.textContent = `${gib(b?.installed || info.ram_total, 0)} GB`;
+      if (!b) { verdict.textContent = 'Reading where the memory goes…'; return; }
+      PARTS.forEach((p, i) => { cells[i].style.flexGrow = Math.max(0, p.value(b)); });
+      parts.forEach((p, i) => { values[i].textContent = L ? memSize(p.value(b)) : gib(p.value(b)); });
+      const [tone, words] = memVerdict(s, b, lastMemPrograms);
+      k.tone(tone);
+      verdict.textContent = words;
+      note.textContent = `${gib(b.standby + b.free)} GB available, file cache included`;
+      k.root.title = parts.map(p => `${p.label} ${memSize(p.value(b))}`).join(' · ');
+    };
+  },
+
+  commit(w, k) {
+    titled(k, 'Memory', 'Commit and page file');
+    const [grid, f] = figures(2);
+    k.root.append(k.head, grid);
+    return ({ s }) => {
+      const limit = s.ram_commit_limit, pct = limit ? s.ram_commit / limit : 0, pf = s.page_file_pct, peak = s.page_file_peak_pct;
+      k.tone(pct > 0.95 ? 'heat' : pct >= 0.8 ? 'full' : '');
+      setFigure(f[0], !limit ? noReading('Committed', '') : reading('Committed', gib(s.ram_commit), 'GB', pct * 100, `of ${gib(limit)} GB limit`,
+        { zone: [80, 20], tone: pct > 0.95 ? 'serious' : pct >= 0.8 ? 'warning' : '' }));
+      setFigure(f[1], pf == null ? noReading('Page file', 'none, or not read') : reading('Page file', Math.round(pf), '%', pf, peak != null ? `peak ${Math.round(peak)} %` : '', { tick: peak }));
+    };
+  },
+
+  modules(w, k) {
+    const end = titled(k, 'Memory', 'Modules');
+    const list = el('dl', 'kv'), chip = el('span', 'wd-chip');
+    k.root.append(k.head, list, chip);
+    return () => {
+      chip.hidden = true;
+      if (!lastModules) return say(list, 'Reading the modules…');
+      const mods = lastModules.toSorted((x, y) => x.slot.localeCompare(y.slot, undefined, { numeric: true }));
+      if (!mods.length) return say(list, 'Windows did not list the memory modules');
+      const size = m => (m.size_mb >= 1024 ? m.size_mb / 1024 + ' GB' : m.size_mb + ' MB');
+      const kinds = [...new Set(mods.map(m => m.kind).filter(Boolean))].join(' ');
+      end.textContent = `${Math.round(mods.reduce((a, m) => a + m.size_mb, 0) / 1024)} GB ${kinds}`.trim();
+      // Sticks alike share a line: "2 × 16 GB".
+      const groups = Object.values(Object.groupBy(mods, m => [m.size_mb, m.kind, m.speed, m.configured].join()));
+      pairRows(list, groups.slice(0, 3).map(g => [g.length > 1 ? `${g.length} × ${size(g[0])}` : `${g[0].slot} · ${size(g[0])}`,
+        g[0].configured || g[0].speed ? `${g[0].configured || g[0].speed} MT/s` : '–']));
+      k.root.title = mods.map(m => `${[m.slot, m.bank].filter(Boolean).join(' · ')}: ${size(m)} ${m.kind}, ${[m.maker, m.part].filter(Boolean).join(' ')}`).join('\n');
+      const slow = mods.find(m => m.speed && m.configured && m.configured < m.speed);
+      chip.hidden = !slow;
+      if (slow) chip.textContent = `Below its rated ${slow.speed} MT/s`;
+      if (slow) chip.title = `The sticks run at ${slow.configured} of their rated ${slow.speed} MT/s. The motherboard's firmware sets this speed, with XMP or EXPO on sticks that have them. It is not a fault.`;
+    };
+  },
+
+  activity(w, k) {
+    const sub = el('span');
+    titled(k, '', 'Drive activity', sub);
+    const list = el('div', 'wl'), note = el('span', 'ov-note end', 'Bars: share of each second the drive was working'), strip = k.marks(60);
+    k.root.append(...(w.size === 'l' ? [k.head, list, note, strip] : [k.head, list]));
+    // All grows with the drives, as the drives widget with the volumes.
+    if (w.size === 'a') k.root.style.height = units(spanOf(w)[1]) + 'px';
+    const [, words, order] = ACTIVITY_ORDERS.find(([id]) => id === w.of) || ACTIVITY_ORDERS[0];
+    sub.textContent = words.toLowerCase();
+    return ({ s, byId }) => {
+      const rows = driveRows(s).sort(order), shown = w.size === 'a' ? rows : rows.slice(0, w.size === 'l' ? 4 : 2);
+      k.tone(rows.some(r => r.response_ms > r.slowMs) ? 'full' : '');
+      if (w.size === 'l') paintMarks(strip, byId.disks.strip);
+      if (!rows.length) return say(list, 'Windows did not give its drive counters');
+      barRows(list, shown.map(r => {
+        const slow = r.response_ms > r.slowMs;
+        return { name: r.label, small: r.name, value: `${Math.round(r.active)} % · ${r.response_ms.toFixed(1)} ms`, pct: r.active, tone: slow ? 'warning' : '',
+          title: `${r.label} ${r.name}: ${Math.round(r.active)} % active, ${r.response_ms.toFixed(1)} ms to answer` + (slow ? `, slow for ${slowWords(r)}` : '') };
+      }));
+    };
+  },
+
+  rw(w, k) {
+    const end = titled(k, 'Disks', 'Read and write');
+    const box = el('div', 'wd-pair'), figs = el('div'), strips = el('div', 'wd-mirror'), f = [figure('wd-fig sm'), figure('wd-fig sm')], reads = k.marks(48), writes = k.marks(48);
+    writes.classList.add('down');
+    figs.append(f[0].box, f[1].box);
+    strips.append(reads, writes);
+    box.append(figs, strips);
+    k.root.append(k.head, box);
+    return ({ s }) => {
+      const vol = w.of && s.disks.find(v => v.mount === w.of);
+      const [rKey, wKey] = w.of ? ['read:' + w.of, 'write:' + w.of] : ['drives-read', 'drives-write'];
+      const rate = (label, v) => (v == null ? { ...noReading(label, ''), noBar: true } : reading(label, mbs(v), 'MB/s', 0, '', { noBar: true }));
+      end.textContent = !w.of ? 'all drives' : vol ? w.of : `${w.of} not plugged in`;
+      setFigure(f[0], rate('Read', w.of ? vol?.read : sumOf(s.drives.map(d => d.read))));
+      setFigure(f[1], rate('Write', w.of ? vol?.write : sumOf(s.drives.map(d => d.write))));
+      const max = Math.max(1, ...known(line(rKey)), ...known(line(wKey)));
+      paintMarks(reads, { key: rKey, max, kind: () => '' });
+      paintMarks(writes, { key: wKey, max, kind: () => '' });
+      k.root.title = 'Reads above the line, writes below, on the last 2 minutes';
+    };
+  },
+
+  'drive-health'(w, k) {
+    const end = titled(k, 'Disks', 'Health');
+    const list = el('dl', 'kv names');
+    k.root.append(k.head, list);
+    return () => {
+      const drives = lastDriveInfo;
+      end.textContent = drives ? (drives.length === 1 ? '1 drive' : drives.length + ' drives') : '';
+      if (!drives) return say(list, 'Reading the drives…');
+      const rank = d => ({ Unhealthy: 0, Warning: 1 })[d.health] ?? 2;
+      const sorted = drives.toSorted((a, b) => rank(a) - rank(b) || a.disk - b.disk), shown = sorted.length > 4 ? sorted.slice(0, 3) : sorted;
+      const bad = drives.find(d => d.health === 'Unhealthy') || drives.find(d => d.health === 'Warning');
+      k.tone(bad?.health === 'Unhealthy' ? 'heat' : bad ? 'full' : '');
+      pairRows(list, [...shown.map(d => [d.model || 'Disk ' + d.disk, d.health || 'Not reported',
+        'health ' + (d.health === 'Unhealthy' ? 'serious' : d.health === 'Warning' ? 'warning' : d.health ? 'ok' : 'unknown')]),
+      ...(sorted.length > shown.length ? [[`and ${sorted.length - shown.length} more`, '']] : [])]);
+      k.root.title = bad ? `${bad.model}: ${bad.health}. Back up what matters on it and check it with the maker’s tool.` : 'As Windows reports each drive’s health';
+    };
+  },
+
+  traffic(w, k) {
+    const end = titled(k, 'Network', 'Traffic'), L = w.size === 'l';
+    const f = [figure('wd-fig' + (L ? '' : ' sm')), figure('wd-fig' + (L ? '' : ' sm'))], down = k.marks(L ? 60 : 48), up = k.marks(L ? 60 : 48), strips = el('div', 'wd-mirror');
+    up.classList.add('down');
+    strips.append(down, up);
+    if (L) {
+      const grid = el('div', 'wd-figs');
+      grid.append(f[0].box, f[1].box);
+      k.root.append(k.head, grid, strips);
+    } else {
+      const box = el('div', 'wd-pair'), figs = el('div');
+      figs.append(f[0].box, f[1].box);
+      box.append(figs, strips);
+      k.root.append(k.head, box);
+    }
+    return ({ s }) => {
+      const a = inUseAdapter(s.adapters, lastNetDetails || new Map());
+      end.textContent = L && a ? [a.kind || a.name, a.link_bps && linkText(a.link_bps)].filter(Boolean).join(' · ') : '';
+      if (!a) {
+        setFigure(f[0], { ...noReading('Download', 'no network'), noBar: true });
+        setFigure(f[1], { ...noReading('Upload', ''), noBar: true });
+        return;
+      }
+      const [dKey, uKey] = ['down:' + a.name, 'up:' + a.name], peak = key => `peak ${mbit(Math.max(0, ...known(line(key))))} in 2 min`;
+      setFigure(f[0], reading('Download', mbit(a.down), 'Mbit/s', 0, L ? peak(dKey) : '', { noBar: true }));
+      setFigure(f[1], reading('Upload', mbit(a.up), 'Mbit/s', 0, L ? peak(uKey) : '', { noBar: true }));
+      const max = Math.max(1, ...known(line(dKey)), ...known(line(uKey)));
+      paintMarks(down, { key: dKey, max, kind: () => '' });
+      paintMarks(up, { key: uKey, max, kind: () => '' });
+      k.root.title = `${a.name}: download above the line, upload below, on the last 2 minutes`;
+    };
+  },
+
+  adapters(w, k) {
+    const end = titled(k, 'Network', 'Adapters');
+    const list = el('div', 'wl'), note = el('span', 'ov-note end', 'Bars: rate against each adapter’s link speed');
+    k.root.append(...(w.size === 'l' ? [k.head, list, note] : [k.head, list]));
+    return ({ s }) => {
+      const inUse = inUseAdapter(s.adapters, lastNetDetails || new Map());
+      const all = s.adapters.toSorted((a, b) => (b === inUse) - (a === inUse));
+      end.textContent = `${all.length} up`;
+      if (!all.length) return say(list, 'No network adapter is connected');
+      barRows(list, all.slice(0, w.size === 'l' ? 5 : 2).map(a => ({
+        name: a.name, small: [a.kind !== a.name && a.kind, a.link_bps && linkText(a.link_bps)].filter(Boolean).join(' · '),
+        value: a.down + a.up < 1000 ? 'idle' : `↓ ${mbit(a.down)} · ↑ ${mbit(a.up)} Mbit/s`, pct: a.link_bps ? (a.down + a.up) * 8 / a.link_bps * 100 : 0,
+        title: a === inUse ? `${a.name} carries the traffic` : '' })));
+    };
+  },
+
+  connection(w, k) {
+    const end = titled(k, 'Network', 'Connection');
+    const list = el('dl', 'kv');
+    k.root.append(k.head, list);
+    return ({ s }) => {
+      const a = inUseAdapter(s.adapters, lastNetDetails || new Map()), d = a && lastNetDetails?.get(a.name);
+      end.textContent = a ? a.kind || a.name : '';
+      if (!a) return say(list, 'No network');
+      if (!d) return say(list, 'Reading the addresses…');
+      const first = all => all.find(ip => !ip.includes(':')) || all[0] || '–';
+      pairRows(list, [['Address', first(d.ips)], ['Gateway', first(d.gateways)], ['DNS', d.dns.slice(0, 2).join(' · ') || '–']]);
+      k.root.title = [d.description, ...d.ips, ...d.dns].filter(Boolean).join('\n');
+    };
+  },
+
+  'data-used'(w, k) {
+    k.head.append(el('span', 'wd-comp', 'Network'));
+    const f = figure('wd-fig');
+    k.root.append(k.head, f.box);
+    return ({ s }) => {
+      const [v, unit] = scaled(s.net_rx + s.net_tx, ['B', 'KB', 'MB', 'GB', 'TB'], 1000);
+      const from = sameDay(info.started) ? clockText(info.started) : new Date(info.started).toLocaleDateString('en-US', { weekday: 'short' });
+      setFigure(f, reading('Used since ' + from, v, unit, 0, `↓ ${bytes(s.net_rx)} ↑ ${bytes(s.net_tx)}`, { noBar: true }));
+      k.root.title = `Downloaded ${bytes(s.net_rx)} and uploaded ${bytes(s.net_tx)} ${sinceText(info.started)}, all adapters`;
+    };
+  },
+
+  wifi(w, k) {
+    k.head.append(el('span', 'wd-comp', 'Network'), k.icon);
+    const f = figure('wd-fig');
+    k.root.append(k.head, f.box);
+    return () => {
+      const st = lastWifi, link = st?.link, weak = link && link.signal < 30;
+      k.tone(weak ? 'full' : '');
+      k.icon.hidden = !weak;
+      setFigure(f, !st ? noReading('Wi-Fi signal', 'reading…') : !link ? noReading('Wi-Fi signal', st.error ? 'hidden: location is off' : 'not connected')
+        : reading('Wi-Fi signal', link.signal, '%', link.signal, [link.band, `${link.rx_mbps} Mbit/s`].filter(Boolean).join(' · '), { tone: weak ? 'warning' : '' }));
+      k.root.title = link ? `${link.ssid} · signal ${link.signal} % · ${link.rx_mbps} Mbit/s down, ${link.tx_mbps} up` : st?.error || '';
+    };
+  },
+
+  streaming(w, k) {
+    const left = el('div'), verdict = el('div', 'wd-verdict'), why = el('div', 'wd-why'), game = el('div', 'wd-game'), [grid, f] = figures(3, 'wd-figs3');
+    k.head.append(k.icon, el('span', null, 'Streaming'));
+    left.append(k.head, verdict, why);
+    game.append(left, grid);
+    k.root.append(game);
+    return ({ s }) => {
+      const g = info.gpu_error ? null : s.gpu, a = inUseAdapter(s.adapters, lastNetDetails || new Map()), top = Math.max(0, ...s.threads);
+      const enc = g?.encoder, load = g?.load, link = a?.link_bps;
+      setFigure(f[0], enc == null ? noReading('Encoder', 'no readings') : reading('Encoder', Math.round(enc), '%', enc, 'video encoder', { tone: enc >= 90 ? 'serious' : '' }));
+      setFigure(f[1], !a ? noReading('Upload', 'no network')
+        : reading('Upload', mbit(a.up), 'Mbit/s', link ? a.up * 8 / link * 100 : 0, `peak ${mbit(Math.max(0, ...known(line('up:' + a.name))))} in 2 min`));
+      setFigure(f[2], load == null ? noReading('Graphics card', '') : reading('Graphics card', Math.round(load), '%', load, `top thread ${Math.round(top)} %`));
+      // What would drop frames first.
+      const [tone, v, y] = !g ? ['', 'No encoder readings', info.gpu_error || 'The encoder reading comes from an NVIDIA card.']
+        : enc >= 90 ? ['heat', 'The encoder is at its limit', 'Frames may drop: lower the stream’s resolution or frame rate.']
+          : load >= 97 ? ['full', 'The graphics card is at its limit', `At ${Math.round(load)} %, the game and the stream compete for it.`]
+            : top >= 95 ? ['full', 'A processor thread is at its limit', `A thread is at ${Math.round(top)} %: the game or the stream may stutter.`]
+              : link && a.up * 8 > link * 0.8 ? ['full', 'Upload near the link speed', `${mbit(a.up)} Mbit/s of a ${linkText(link)} link.`]
+                : enc >= 1 ? ['', 'The stream keeps up', `Encoder at ${enc} %, upload ${mbit(a?.up ?? 0)} Mbit/s.`]
+                  : ['', 'Not streaming or recording', 'The video encoder is idle.'];
+      k.tone(tone);
+      verdict.textContent = v;
+      why.textContent = y;
+    };
+  },
+
+  temperatures(w, k) {
+    const sub = el('span');
+    titled(k, '', 'Temperatures', sub);
+    const [grid, f] = figures(3, 'wd-figs3');
+    k.root.append(k.head, grid);
+    const names = coreNames(info.cores);
+    return ({ s }) => {
+      const TJ = info.tjmax ?? 100, g = info.gpu_error ? null : s.gpu;
+      let hot = -1;
+      s.core_temps.forEach((t, i) => { if (t != null && (hot < 0 || t > s.core_temps[hot])) hot = i; });
+      const fig = (label, t, limit, limits, missing) => (t == null ? noReading(label, missing)
+        : reading(label, temp(t), tempUnit(), t / limit * 100, `${tempDelta(Math.max(0, limit - t))} below its limit`,
+          { zone: [(limit - 15) / limit * 100, 15 / limit * 100], tone: tempState(t, limits)?.[0] ?? '' }));
+      const gLimit = g?.temp != null && g.temp_margin != null ? g.temp + g.temp_margin : GPU_LIMITS[2];
+      const figs = [fig('Processor', s.cpu_temp, TJ, cpuLimits, 'needs the sensor helper'),
+        fig(hot >= 0 ? 'Hottest core · ' + names[hot] : 'Hottest core', hot >= 0 ? s.core_temps[hot] : null, TJ, cpuLimits, ''),
+        fig('Graphics card', g?.temp, gLimit, gpuLimits(g), info.gpu_error ? 'no readings' : '')];
+      figs.forEach((r, i) => setFigure(f[i], r));
+      const worst = Math.max(...figs.map(r => ['', 'warning', 'serious', 'critical'].indexOf(r.tone)));
+      k.tone(worst >= 2 ? 'heat' : worst === 1 ? 'full' : '');
+      sub.textContent = worst >= 2 ? 'close to a limit' : worst === 1 ? 'warm' : 'all within their limits';
+    };
+  },
+
+  alerts(w, k) {
+    const end = titled(k, '', 'Recent alerts'), L = w.size === 'l';
+    const list = el('div', 'wd-alerts');
+    k.root.append(k.head, list);
+    return () => {
+      const log = DESKTOP ? alertLog : readAlerts(), all = log?.list || [];
+      end.textContent = all.length ? `${all.length} in 24 h` : '';
+      k.tone(all.some(a => a.until == null && a.tone === 'heat') ? 'heat' : all.some(a => a.until == null && a.tone === 'full') ? 'full' : '');
+      if (!all.length) return say(list, log ? `Nothing to report ${sinceText(log.since)}` : 'Nothing to report yet');
+      list.replaceChildren(...all.slice(0, L ? 5 : 3).map(a => {
+        const row = el('div', 'alert-row'), words = el('div'), time = el('time', null, sameDay(a.at) ? clockText(a.at) : new Date(a.at).toLocaleDateString('en-US', { weekday: 'short' }));
+        const lasted = a.until == null ? 'still on' : a.until > a.at ? 'for ' + durationText((a.until - a.at) / 1000) : '';
+        words.append(el('b', a.tone, a.what));
+        if (L) words.append(el('small', null, [lasted, a.why].filter(Boolean).join(' · ')));
+        row.append(time, words);
+        row.title = `${new Date(a.at).toLocaleString()} · ${a.what}${lasted ? ', ' + lasted : ''}. ${a.why}`;
+        return row;
+      }));
+    };
+  },
+
+  power(w, k) {
+    const energy = titled(k, '', 'Power');
+    const f = figure('wd-fig'), stack = el('div', 'wd-stack thin'), cpu = el('i'), card = el('i', 'light');
+    f.label.hidden = true;
+    stack.setAttribute('aria-hidden', 'true');
+    stack.append(cpu, card);
+    f.box.replaceChild(stack, f.gauge);
+    k.root.append(k.head, f.box);
+    return ({ s }) => {
+      const c = s.cpu_power, g = info.gpu_error ? null : s.gpu?.power_w;
+      setFigure(f, c == null && g == null ? noReading('', 'no power readings')
+        : reading('', Math.round((c ?? 0) + (g ?? 0)), 'W', 0, [c != null ? `processor ${Math.round(c)} W` : 'processor needs the sensor helper', g != null && `card ${Math.round(g)} W`].filter(Boolean).join(' · ')));
+      cpu.style.flexGrow = c ?? 0;
+      card.style.flexGrow = g ?? 0;
+      const wh = s.energy_wh ?? 0;
+      energy.textContent = `${wh >= 1000 ? (wh / 1000).toFixed(2) + ' kWh' : Math.round(wh) + ' Wh'} ${sinceText(info.started)}`;
+      k.root.title = 'What the processor and the graphics card draw, and their energy since Corelume started: not the whole PC, which needs a meter at the wall.';
+    };
+  },
+
+  battery(w, k) {
+    const S = w.size === 's', end = S ? null : titled(k, 'PC', 'Battery'), f = figure('wd-fig');
+    if (S) k.head.append(el('span', 'wd-comp', 'PC'), k.icon);
+    else f.label.hidden = true;
+    k.root.append(k.head, f.box);
+    return ({ s }) => {
+      const b = s.battery;
+      if (!b) {
+        k.tone('');
+        if (S) k.icon.hidden = true;
+        else end.textContent = '';
+        return setFigure(f, noReading('Battery', 'no battery'));
+      }
+      const state = b.plugged ? (b.charging ? 'charging' : 'plugged in') : 'on battery', time = b.secs != null ? durationText(b.secs) : null;
+      const note = b.plugged ? (b.charging && time ? `full in ${time}` : state) : time ? `${time} left` + (!S && b.watts ? ` at ${Math.round(b.watts)} W` : '') : state;
+      const low = b.plugged ? '' : b.percent <= 10 ? 'heat' : b.percent <= 20 ? 'full' : '';
+      k.tone(low);
+      if (S) k.icon.hidden = !low;
+      else end.textContent = state;
+      setFigure(f, reading('Battery', b.percent, '%', b.percent, note, { tone: low === 'heat' ? 'serious' : low ? 'warning' : '' }));
+    };
+  },
+
+  uptime(w, k) {
+    k.head.append(el('span', 'wd-comp', 'PC'));
+    const box = el('div', 'wd-fig'), value = el('div', 'value'), note = el('span', 'ov-note');
+    box.append(el('span', 'label', 'Uptime'), value, note);
+    k.root.append(k.head, box);
+    return () => {
+      if (!info.booted) return value.replaceChildren(el('b', null, '–'));
+      const m = Math.floor((Date.now() - info.booted) / 60000), d = Math.floor(m / 1440), h = Math.floor(m / 60) % 24;
+      const parts = d ? [[d, 'd'], [h, 'h']] : h >= 10 ? [[h, 'h']] : h ? [[h, 'h'], [m % 60, 'min']] : [[m, 'min']];
+      value.replaceChildren(...parts.flatMap(([n, u]) => [el('b', null, String(n)), el('i', null, u)]));
+      note.textContent = sinceText(info.booted);
+      k.root.title = `Windows started ${new Date(info.booted).toLocaleString()}, counting time asleep, as Task Manager does`;
+    };
+  },
+};
 
 // Lays the widgets out in `block` and returns them, the block's size and each widget's box, in px.
 function layBlock(block, list, arrange = settings) {
@@ -2428,7 +3148,7 @@ const desk = { key: null, items: [], size: [0, 0], boxes: [] };
 
 // Rebuilds the block when the widgets or their arrangement change, then asks Corelume to put
 // the window on its screen and spot, which may have changed on their own.
-const deskKey = () => JSON.stringify([settings.widgets, settings.layout, settings.count, settings.align, volumeCount()]);
+const deskKey = () => JSON.stringify([settings.widgets, settings.layout, settings.count, settings.align, allRows(settings.widgets)]);
 
 function layDesktop() {
   const key = deskKey();
@@ -2451,6 +3171,7 @@ function renderDesktop(s) {
   // A volume came or went: lay out again, which renders.
   if (deskKey() !== desk.key) return layDesktop();
   const ctx = widgetContext(s);
+  trackAlerts(ctx.rows);
   for (const node of desk.items) node.update(ctx);
 }
 
@@ -2479,7 +3200,7 @@ const currentScreen = () => wpView.screens.find(x => x.name === settings.screen)
 function buildWidgetsPage(ctx) {
   const list = settings.widgets;
   const key = JSON.stringify([list, settings.layout, settings.count, settings.align, settings.show_widgets, settings.screen, settings.row, settings.col, settings.free_spot,
-    !!wpView.undo, wpView.screens.length, volumeCount()]);
+    !!wpView.undo, wpView.screens.length, allRows(list)]);
   // Not under a drag: it would take the widget from under the pointer. The drop rebuilds.
   if (key === wpView.key || wpView.dragging) return;
   wpView.key = key;
@@ -2670,8 +3391,21 @@ function dragWidget(e, node, i) {
   for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) node.addEventListener(type, end, { once: true });
 }
 
+// The second choice of a widget's menu, by kind: its name, its words for screen readers, and its
+// [value, words] pairs. The reading widget's choices come in groups, below.
+const OF_MENUS = {
+  card: ['Shows', 'What it shows', () => COMPONENTS],
+  programs: ['Shows', 'Which component', () => COMPONENTS],
+  drives: ['Order', 'Order of the drives', () => DRIVE_ORDERS],
+  activity: ['Order', 'Order of the drives', () => ACTIVITY_ORDERS],
+  cores: ['Colour', 'What colours the cores', () => CORE_COLOURS],
+  'program-table': ['Sorted by', 'The column the programs are sorted on', () => TABLE_ORDERS],
+  // The volumes plugged in, and the chosen one even when it is not.
+  rw: ['Drive', 'Which drive', w => [['', 'All drives'], ...[...new Set([...(last?.disks || []).map(v => v.mount), w.of].filter(Boolean))].sort().map(m => [m, m])]],
+};
+
 // The menu of widget i, under its buttons (above them near the bottom of the window): its
-// size, what a card or a reading shows, the order of the drives, and Remove.
+// size, its choices (what it shows, an order, which drives), and Remove.
 function openWidgetMenu(i) {
   const menu = $('wp-menu'), w = settings.widgets[i], node = wpView.editor[i];
   if (!w || !node) {
@@ -2686,7 +3420,7 @@ function openWidgetMenu(i) {
   text('wp-menu-hint', kind.hint);
   $('wp-size-row').hidden = kind.sizes.length < 2;
   // Each widget once: a size or a choice that would copy another widget is shown, greyed out.
-  const taken = (of, size) => settings.widgets.some((x, k) => k !== i && sameWidget(x, { kind: w.kind, of, size }));
+  const taken = (of, size, which = w.which || '') => settings.widgets.some((x, k) => k !== i && sameWidget(x, { kind: w.kind, of, size, which }));
   $('wp-size').replaceChildren(...kind.sizes.map(size => {
     const label = el('label'), input = Object.assign(el('input'), { type: 'radio', name: 'wp-size', value: size, checked: size === w.size, disabled: taken(w.of, size) });
     if (input.disabled) label.title = 'Already in your widgets';
@@ -2694,14 +3428,13 @@ function openWidgetMenu(i) {
     label.append(input, el('span', null, SIZE_NAMES[size]));
     return label;
   }));
-  const box = $('wp-of');
-  $('wp-of-row').hidden = !['card', 'reading', 'drives'].includes(w.kind);
-  text('wp-of-name', w.kind === 'drives' ? 'Order' : 'Shows');
-  box.setAttribute('aria-label', w.kind === 'drives' ? 'Order of the drives' : 'What it shows');
-  if (w.kind === 'drives') {
-    box.replaceChildren(...DRIVE_ORDERS.map(([id, name]) => Object.assign(el('option', null, name + (taken(id, w.size) ? ' (added)' : '')), { value: id, disabled: taken(id, w.size) })));
-  } else if (w.kind === 'card') {
-    box.replaceChildren(...COMPONENTS.map(([id, name]) => Object.assign(el('option', null, name + (taken(id, w.size) ? ' (added)' : '')), { value: id, disabled: taken(id, w.size) })));
+  const box = $('wp-of'), of = OF_MENUS[w.kind];
+  const option = (id, name, used) => Object.assign(el('option', null, name + (used ? ' (added)' : '')), { value: id, disabled: used });
+  $('wp-of-row').hidden = !of && w.kind !== 'reading';
+  text('wp-of-name', of?.[0] ?? 'Shows');
+  box.setAttribute('aria-label', of?.[1] ?? 'What it shows');
+  if (of) {
+    box.replaceChildren(...of[2](w).map(([id, name]) => option(id, name, taken(id, w.size))));
   } else if (w.kind === 'reading') {
     box.replaceChildren(...COMPONENTS.map(([id, name]) => {
       const group = Object.assign(el('optgroup'), { label: name });
@@ -2711,6 +3444,11 @@ function openWidgetMenu(i) {
     }));
   }
   box.value = w.of;
+  $('wp-which-row').hidden = w.kind !== 'drives';
+  if (w.kind === 'drives') {
+    $('wp-which').replaceChildren(...DRIVE_WHICH.map(([id, name]) => option(id, name, taken(w.of, w.size, id))));
+    $('wp-which').value = w.which || '';
+  }
   if (!menu.matches(':popover-open')) menu.showPopover();
   const at = node.querySelector('.wd-tools').getBoundingClientRect(), m = menu.getBoundingClientRect();
   const below = at.bottom + 6;
@@ -2726,7 +3464,7 @@ function buildGallery(ctx) {
     wpView.galleryKey = null;
     return;
   }
-  const n = settings.widgets.length, key = JSON.stringify([wpView.comp, wpView.added, settings.widgets, volumeCount()]);
+  const n = settings.widgets.length, key = JSON.stringify([wpView.comp, wpView.added, settings.widgets, last?.disks.length, last?.drives.length]);
   if (key === wpView.galleryKey) return;
   wpView.galleryKey = key;
   $('wp-tabs').replaceChildren(...[...COMPONENTS, ['several', 'Several']].map(([id, name]) => {
@@ -2740,7 +3478,8 @@ function buildGallery(ctx) {
   text('wp-gallery-sub', wpView.added ? `Added at the end: ${wpView.added}. You have ${n === 1 ? '1 widget' : n + ' widgets'}.`
     : 'At their real size, with live readings. Each one can be added once.');
   const nodes = [];
-  $('wp-gallery').replaceChildren(...GALLERY[wpView.comp].map(widgetOf).map(w => {
+  // The battery widget only on a PC with a battery.
+  $('wp-gallery').replaceChildren(...GALLERY[wpView.comp].map(widgetOf).filter(w => w.kind !== 'battery' || info.battery).map(w => {
     const added = settings.widgets.some(x => sameWidget(x, w));
     const item = el('div', 'wp-item'), node = makeWidget(w), cap = el('div', 'wp-item-cap'), add = el('button', 'action', added ? 'Added' : 'Add');
     const name = `${SIZE_NAMES[w.size].toLowerCase()} ${widgetName(w, ctx.readings)}`;
@@ -2885,6 +3624,7 @@ $('wp-menu').addEventListener('toggle', e => {
   if (document.activeElement === document.body) wpView.editor[i]?.focus();
 });
 $('wp-of').addEventListener('change', e => setWidgets(settings.widgets.map((x, k) => (k === wpView.menu ? { ...x, of: e.target.value } : x))));
+$('wp-which').addEventListener('change', e => setWidgets(settings.widgets.map((x, k) => (k === wpView.menu ? { ...x, which: e.target.value } : x))));
 $('wp-remove').addEventListener('click', () => removeWidget(wpView.menu));
 // A narrower window scales the editor and the preview again; only width changes count, as the
 // editor sets its own height.
@@ -2945,6 +3685,7 @@ function demoSource() {
   const info = {
     version: 'demo', admin: false, cpu_name: 'Demo processor', cores, tjmax: 100, cpu_base_mhz: 3000, cpu_max_mhz: 5000, cpu_e_max_mhz: 3800,
     temp_error: null, gpu_name: 'Demo graphics', vram_total: 12 * GIB, gpu_error: null, ram_total: 16 * GIB,
+    started: Date.now() - 3.2 * 3600e3, booted: Date.now() - (3 * 24 + 4) * 3600e3, battery: true,
     gpu_rated: { driver: '000.00', max_clock_mhz: 2800, max_mem_clock_mhz: 10000, default_power_limit_w: 250, power_limit_min_w: 125, power_limit_max_w: 250, pcie_max: 'Gen 4 ×16' },
   };
   const rand = (a, b) => a + Math.random() * (b - a);
@@ -2952,7 +3693,7 @@ function demoSource() {
   const toward = (v, target, k, noise, lo, hi) => clamp(v + (target - v) * k + rand(-noise, noise), lo, hi);
   const d = {
     t: 0, threads: Array(threads).fill(8), temps: Array(P + E).fill(45), pkg: 45, power: 24, clock: 1.2, ram: 8.8 * GIB, rx: 0, tx: 0,
-    gpu: { load: 5, temp: 36, power: 30, clock: 210, fan: 0, vram: 1.8 * GIB }, read: 0, write: 0,
+    gpu: { load: 5, temp: 36, power: 30, clock: 210, fan: 0, vram: 1.8 * GIB }, read: 0, write: 0, energy: 380, battery: 64,
   };
   const procs = [['browser.exe', 24, 0.9, 2.4], ['editor.exe', 12, 2, 1.8], ['chat.exe', 5, 0.3, 0.7], ['explorer.exe', 1, 0.1, 0.26],
     ['game.exe', 1, 0.2, 0.64], ['svchost.exe', 96, 0.1, 1.5], ['music.exe', 3, 0.2, 0.2], ['mail.exe', 1, 0.05, 0.3],
@@ -2960,7 +3701,7 @@ function demoSource() {
     ['cloudsync.exe', 2, 0.1, 0.18], ['updater.exe', 1, 0.01, 0.03], ['Corelume.exe', 1, 0.05, 0.04]]
     .map(([name, count, cpu, ram]) => ({ name, count, base: cpu, cpu, ram: ram * GIB }));
   // Programs on the graphics card: name, instances, engine loads, video memory (GB); the game only plays in bursts.
-  const gpuProcs = [['game.exe', 1, { d3: 93, copy: 3 }, 7.1, true], ['browser.exe', 24, { d3: 4, decode: 12 }, 0.6], ['dwm.exe', 1, { d3: 5 }, 1.2],
+  const gpuProcs = [['game.exe', 1, { d3: 93, copy: 3 }, 7.1, true], ['recorder.exe', 1, { encode: 38, d3: 2 }, 0.4, true], ['browser.exe', 24, { d3: 4, decode: 12 }, 0.6], ['dwm.exe', 1, { d3: 5 }, 1.2],
     ['chat.exe', 5, { d3: 1, decode: 2 }, 0.2], ['editor.exe', 12, { d3: 1 }, 0.15], ['Corelume.exe', 1, { d3: 0.3 }, 0.05]];
   const noEngines = { d3: 0, compute: 0, copy: 0, encode: 0, decode: 0 };
   const memory = { installed: 16 * GIB, programs: 4.2 * GIB, compressed: 1.1 * GIB, nonpaged: 0.6 * GIB, paged: 0.5 * GIB,
@@ -2992,6 +3733,9 @@ function demoSource() {
     d.tx += up;
     const read = diskBurst ? rand(300e6, 900e6) : rand(0, 2e6), write = diskBurst ? rand(50e6, 200e6) : rand(0, 1e6);
     const errors = t % 97 === 0 ? 2 : 0;
+    d.energy += (d.power + g.power) / 3600;
+    d.battery = clamp(d.battery + (t % 600 < 300 ? -0.01 : 0.02), 5, 100);
+    const plugged = t % 600 >= 300;
     for (const p of procs) p.cpu = p.base * (cpuBurst && p.name === 'editor.exe' ? 30 : 1) * rand(0.6, 1.4);
     const gpuPrograms = gpuProcs.filter(p => !p[4] || gpuBurst).map(([name, count, e, mem]) => ({ name, count, mem: mem * GIB,
       engines: { ...noEngines, ...Object.fromEntries(Object.entries(e).map(([k, v]) => [k, v * rand(0.85, 1.15)])) } }));
@@ -3018,8 +3762,10 @@ function demoSource() {
         { disk: 1, mounts: ['D:'], active: diskBurst ? rand(30, 45) : rand(0, 1), response_ms: diskBurst ? rand(6, 14) : rand(0, 3), read: read / 4, write: 0, queue: 0 },
       ],
       gpu: { load: g.load, temp: g.temp, temp_margin: Math.round(83 - g.temp), vram_used: g.vram, power_w: g.power, power_limit_w: 250, clock_mhz: g.clock,
-        mem_clock_mhz: g.load > 15 ? 10000 : 405, fan: g.fan, pstate: g.load > 15 ? 0 : 8, encoder: 0, decoder: Math.round(gpuEngines.decode),
+        mem_clock_mhz: g.load > 15 ? 10000 : 405, fan: g.fan, pstate: g.load > 15 ? 0 : 8, encoder: Math.round(gpuEngines.encode), decoder: Math.round(gpuEngines.decode),
         pcie: g.load > 15 ? 'Gen 4 ×16' : 'Gen 1 ×16', held_by: g.load > 90 ? ['power limit'] : [] },
+      energy_wh: d.energy,
+      battery: { percent: Math.round(d.battery), plugged, charging: plugged && d.battery < 100, watts: plugged ? 24 : 11, secs: plugged ? 2880 : 7800 },
       detail: {
         programs: procs.map(p => ({ ...p })), memory_programs: procs.map(p => ({ ...p, ram: p.ram + (p.name === 'editor.exe' ? t * 3 * 2 ** 20 : 0) })), memory,
         gpu_programs: gpuPrograms, gpu_engines: gpuEngines,
@@ -3030,6 +3776,7 @@ function demoSource() {
         ],
         net_programs: [['browser.exe', 24, 34], ['svchost.exe', 96, 8], ['chat.exe', 5, 6], ['editor.exe', 12, 5], ['cloudsync.exe', 2, 3], ['mail.exe', 1, 2]]
           .map(([name, count, connections]) => ({ name, count, connections: connections + (netBurst && name === 'browser.exe' ? 12 : 0) })),
+        wifi: { link: { ssid: 'Demo network', signal: 78, band: '5 GHz', rx_mbps: 866, tx_mbps: 780 }, error: null },
         drives: [
           { disk: 0, model: 'Demo NVMe SSD 1 TB', bus: 'NVMe', size: 1000e9, health: 'Healthy' },
           { disk: 1, model: 'Demo hard drive 2 TB', bus: 'SATA', size: 2000e9, health: 'Healthy' },

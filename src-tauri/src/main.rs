@@ -3,7 +3,7 @@
 mod sampler;
 mod win;
 
-use sampler::{Info, Sample, Sampler};
+use sampler::{Info, Needs, Sample, Sampler};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
@@ -23,59 +23,140 @@ const HISTORY: usize = 120;
 /// The components, each with its page.
 const COMPONENTS: [&str; 5] = ["cpu", "gpu", "memory", "disks", "network"];
 /// Readings the Overview can show as tiles, in the catalogue's order (ui/app.js READINGS).
-const READINGS: [&str; 17] = [
-    "cpu-load", "cpu-temp", "cpu-power", "gpu-load", "gpu-temp", "gpu-power", "gpu-vram", "mem-used", "mem-commit", "mem-paging",
-    "disk-active", "disk-free", "disk-read", "disk-write", "net-down", "net-up", "net-errors",
+const READINGS: [&str; 25] = [
+    "cpu-load", "cpu-temp", "cpu-power", "cpu-clock", "cpu-thread", "gpu-load", "gpu-temp", "gpu-power", "gpu-vram", "gpu-clock", "gpu-fan",
+    "gpu-encoder", "mem-used", "mem-commit", "mem-paging", "mem-pagefile", "disk-active", "disk-free", "disk-read", "disk-write",
+    "disk-response", "net-down", "net-up", "net-errors", "net-total",
 ];
 /// Every desktop widget lives in this one window, which holds the whole block: a window
 /// per widget cost about 25 MB each. Its position comes from the settings, not the
 /// window-state plugin.
 const WIDGETS_WINDOW: &str = "widgets";
 /// Widget kinds and the sizes each comes in (ui/app.js WIDGET_KINDS).
-const WIDGET_KINDS: [(&str, &[&str]); 6] =
-    [("card", &["m", "l"]), ("reading", &["s", "m"]), ("health", &["w"]), ("cores", &["l"]), ("drives", &["m", "l", "a"]), ("gaming", &["w"])];
+const WIDGET_KINDS: [(&str, &[&str]); 31] = [
+    ("card", &["m", "l"]),
+    ("reading", &["s", "m"]),
+    ("health", &["w"]),
+    ("cores", &["l"]),
+    ("drives", &["m", "l", "a"]),
+    ("gaming", &["w"]),
+    ("programs", &["m", "l"]),
+    ("program-table", &["w", "l"]),
+    ("boost", &["m"]),
+    ("threads", &["w"]),
+    ("cpu-power", &["m"]),
+    ("engines", &["m"]),
+    ("gpu-clocks", &["m"]),
+    ("gpu-power", &["m"]),
+    ("composition", &["m", "l"]),
+    ("commit", &["m"]),
+    ("modules", &["m"]),
+    ("activity", &["m", "l", "a"]),
+    ("rw", &["m"]),
+    ("drive-health", &["m"]),
+    ("traffic", &["m", "l"]),
+    ("adapters", &["m", "l"]),
+    ("connection", &["m"]),
+    ("data-used", &["s"]),
+    ("wifi", &["s"]),
+    ("streaming", &["w"]),
+    ("temperatures", &["w"]),
+    ("alerts", &["m", "l"]),
+    ("power", &["m"]),
+    ("battery", &["s", "m"]),
+    ("uptime", &["s"]),
+];
 /// Orders of the drives widget: fullest first (""), emptiest first, by letter (ui/app.js DRIVE_ORDERS).
 const DRIVE_ORDERS: [&str; 3] = ["", "emptiest", "name"];
+/// Which volumes the drives widget lists: all (""), the internal or the removable ones.
+const DRIVE_WHICH: [&str; 3] = ["", "internal", "removable"];
+/// Orders of the drive activity widget: busiest first (""), then as the drives widget.
+const ACTIVITY_ORDERS: [&str; 4] = ["", "fullest", "emptiest", "name"];
+/// What colours the cores widget: load ("") or temperature.
+const CORE_COLOURS: [&str; 2] = ["", "temp"];
+/// The column the table of every program is sorted on: processor (""), memory, disk, connections.
+const TABLE_ORDERS: [&str; 4] = ["", "memory", "disks", "network"];
+/// The volume the read and write widget follows: all drives ("") or one letter.
+const VOLUMES: [&str; 27] = [
+    "", "A:", "B:", "C:", "D:", "E:", "F:", "G:", "H:", "I:", "J:", "K:", "L:", "M:", "N:", "O:", "P:", "Q:", "R:", "S:", "T:", "U:", "V:", "W:",
+    "X:", "Y:", "Z:",
+];
 /// Logical pixels kept between the block and the screen edges.
 const SCREEN_MARGIN: f64 = 16.0;
 const THEMES: [&str; 3] = ["system", "light", "dark"];
 /// The block is `count` columns of medium widgets wide, or `count` rows of them high.
 const MAX_COUNT: u8 = 8;
 
-/// One desktop widget. `of` is the component of a card, the reading of a reading widget or the
-/// order of the drives, empty for the other kinds.
+/// One desktop widget. `of` is the component of a card or a programs list, the reading of a
+/// reading widget, an order, a colouring or a volume (see `choices`), empty for the other kinds.
 #[derive(Serialize, Deserialize, Clone, Default, PartialEq, Debug)]
 #[serde(default)]
 struct Widget {
     kind: String,
     of: String,
     size: String,
+    /// The drives widget's volumes: all (""), internal or removable. Left out when empty, so
+    /// 1.2 still reads the file.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    which: String,
 }
 
 impl Widget {
     fn new(kind: &str, of: &str, size: &str) -> Self {
-        Self { kind: kind.into(), of: of.into(), size: size.into() }
+        Self { kind: kind.into(), of: of.into(), size: size.into(), which: String::new() }
     }
 
     /// What `of` may be for a kind.
     fn choices(kind: &str) -> &'static [&'static str] {
         match kind {
-            "card" => &COMPONENTS,
+            "card" | "programs" => &COMPONENTS,
             "reading" => &READINGS,
             "drives" => &DRIVE_ORDERS,
+            "activity" => &ACTIVITY_ORDERS,
+            "cores" => &CORE_COLOURS,
+            "program-table" => &TABLE_ORDERS,
+            "rw" => &VOLUMES,
             _ => &[""],
         }
     }
 
+    /// What `which` may be for a kind.
+    fn whiches(kind: &str) -> &'static [&'static str] {
+        if kind == "drives" { &DRIVE_WHICH } else { &[""] }
+    }
+
     /// Every distinct widget once, the most a cleaned list holds: each kind's sizes, times its choices.
     fn variants() -> usize {
-        WIDGET_KINDS.iter().map(|(kind, sizes)| sizes.len() * Self::choices(kind).len()).sum()
+        WIDGET_KINDS.iter().map(|(kind, sizes)| sizes.len() * Self::choices(kind).len() * Self::whiches(kind).len()).sum()
     }
 
     fn is_known(&self) -> bool {
         let Some((_, sizes)) = WIDGET_KINDS.iter().find(|(kind, _)| *kind == self.kind) else { return false };
-        sizes.contains(&self.size.as_str()) && Self::choices(&self.kind).contains(&self.of.as_str())
+        sizes.contains(&self.size.as_str()) && Self::choices(&self.kind).contains(&self.of.as_str()) && Self::whiches(&self.kind).contains(&self.which.as_str())
     }
+}
+
+/// What the widgets show beyond the sample each second, for the sampler to read.
+fn widget_needs(widgets: &[Widget]) -> Needs {
+    let mut n = Needs::default();
+    for w in widgets {
+        match (w.kind.as_str(), w.of.as_str()) {
+            ("programs", "cpu") => n.programs = true,
+            ("programs", "gpu") | ("engines", _) => n.gpu = true,
+            ("programs", "memory") | ("composition", _) => n.memory = true,
+            ("programs", "disks") => n.disk_programs = true,
+            ("programs", "network") => n.net_programs = true,
+            ("program-table", _) => (n.programs, n.memory, n.disk_programs, n.net_programs) = (true, true, true, true),
+            ("modules", _) => n.modules = true,
+            ("activity", _) | ("drive-health", _) => n.drives = true,
+            ("connection", _) => n.adapters = true,
+            ("wifi", _) => n.wifi = true,
+            // Telling a USB drive from an internal one needs its bus.
+            ("drives", _) if !w.which.is_empty() => n.drives = true,
+            _ => {}
+        }
+    }
+    n
 }
 
 #[derive(Deserialize)]
@@ -462,7 +543,12 @@ fn run_sampler(app: AppHandle, mut sampler: Sampler) {
         std::thread::sleep(Duration::from_secs(1));
         let shared = app.state::<Shared>();
         let page = shared.page.lock().map(|p| p.clone()).unwrap_or_default();
-        let sample = sampler.tick(&page);
+        let needs = if page == "widgets" {
+            Needs::ALL
+        } else {
+            shared.settings.lock().map(|s| if s.show_widgets { widget_needs(&s.widgets) } else { Needs::default() }).unwrap_or_default()
+        };
+        let sample = sampler.tick(&page, needs);
         if let Ok(mut h) = shared.history.lock() {
             if h.len() == HISTORY {
                 h.pop_front();
@@ -817,6 +903,15 @@ mod tests {
             {"kind":"drives","size":"l"},
             {"kind":"drives","of":"name","size":"a"},
             {"kind":"drives","of":"biggest","size":"m"},
+            {"kind":"drives","of":"emptiest","size":"m","which":"removable"},
+            {"kind":"drives","of":"","size":"m","which":"usb"},
+            {"kind":"card","of":"cpu","size":"m","which":"removable"},
+            {"kind":"programs","of":"memory","size":"l"},
+            {"kind":"programs","of":"wifi","size":"m"},
+            {"kind":"rw","of":"D:","size":"m"},
+            {"kind":"rw","of":"D:\\","size":"m"},
+            {"kind":"cores","of":"temp","size":"l"},
+            {"kind":"battery","size":"w"},
             {"kind":"clock","size":"s"},
             {"size":"m"}
         ]}"#;
@@ -828,21 +923,44 @@ mod tests {
                 Widget::new("reading", "net-up", "s"),
                 Widget::new("health", "", "w"),
                 Widget::new("drives", "", "l"),
-                Widget::new("drives", "name", "a")
+                Widget::new("drives", "name", "a"),
+                Widget { which: "removable".into(), ..Widget::new("drives", "emptiest", "m") },
+                Widget::new("programs", "memory", "l"),
+                Widget::new("rw", "D:", "m"),
+                Widget::new("cores", "temp", "l")
             ]
         );
         assert_eq!(s.opacity, 40);
         let many = format!(r#"{{"widgets":[{}]}}"#, vec![r#"{"kind":"reading","of":"cpu-load","size":"s"}"#; 600].join(","));
         assert_eq!(serde_json::from_str::<Settings>(&many).unwrap().clean().widgets.len(), 1, "the same widget only once");
-        // One of every widget is allowed: all 56 stay.
+        // One of every widget is allowed: all 174 stay.
         let every: Vec<Widget> = WIDGET_KINDS
             .iter()
-            .flat_map(|(kind, sizes)| sizes.iter().flat_map(move |size| Widget::choices(kind).iter().map(move |of| Widget::new(kind, of, size))))
+            .flat_map(|(kind, sizes)| {
+                sizes.iter().flat_map(move |size| {
+                    Widget::choices(kind)
+                        .iter()
+                        .flat_map(move |of| Widget::whiches(kind).iter().map(move |which| Widget { which: which.to_string(), ..Widget::new(kind, of, size) }))
+                })
+            })
             .collect();
         assert_eq!(every.len(), Widget::variants());
-        assert_eq!(Widget::variants(), 56);
+        assert_eq!(Widget::variants(), 174);
         let all = Settings { widgets: every.clone(), ..Settings::default() }.clean();
         assert_eq!(all.widgets, every);
+    }
+
+    #[test]
+    fn widgets_ask_only_for_what_they_show() {
+        let needs = |list: &[(&str, &str, &str)]| widget_needs(&list.iter().map(|&(k, of, size)| Widget::new(k, of, size)).collect::<Vec<_>>());
+        assert_eq!(needs(&[("card", "cpu", "l"), ("reading", "cpu-clock", "s"), ("drives", "", "m"), ("traffic", "", "m")]), Needs::default());
+        assert_eq!(needs(&[("programs", "cpu", "m")]), Needs { programs: true, ..Needs::default() });
+        assert_eq!(needs(&[("programs", "gpu", "m"), ("engines", "", "m")]), Needs { gpu: true, ..Needs::default() });
+        assert_eq!(needs(&[("program-table", "network", "w")]), Needs { programs: true, memory: true, disk_programs: true, net_programs: true, ..Needs::default() });
+        assert_eq!(needs(&[("activity", "", "a"), ("connection", "", "m"), ("wifi", "", "s"), ("modules", "", "m")]),
+            Needs { drives: true, adapters: true, wifi: true, modules: true, ..Needs::default() });
+        let removable = Widget { which: "removable".into(), ..Widget::new("drives", "", "m") };
+        assert_eq!(widget_needs(&[removable]), Needs { drives: true, ..Needs::default() });
     }
 
     #[test]

@@ -1,10 +1,10 @@
 //! Gathers every source into one `Sample` per tick, plus the static `Info` sent once.
 
-use crate::win::{clock::Clock, cpu_temp, disk, gpu, gpu_use, memory, net, sensors::{Admin, Answer}, topology};
+use crate::win::{clock::Clock, cpu_temp, disk, gpu, gpu_use, memory, net, power, sensors::{Admin, Answer}, topology, wifi};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use sysinfo::{DiskKind, DiskRefreshKind, Disks, ProcessRefreshKind, ProcessesToUpdate, System};
 
 /// What does not change while Corelume runs. Each `*_error` says why a source is missing.
@@ -28,6 +28,32 @@ pub struct Info {
     pub gpu_rated: Option<gpu::GpuRated>,
     pub gpu_error: Option<String>,
     pub ram_total: u64,
+    /// When Corelume and Windows started, in ms since 1970 (Windows: None if unknown).
+    pub started: u64,
+    pub booted: Option<u64>,
+    /// A laptop: the Add dialog offers the battery widget.
+    pub battery: bool,
+}
+
+/// Detail the desktop widgets show, read whatever page is open: every 3 s for the lists and the
+/// Wi-Fi, every 60 s for what the drives and adapters are, once for the memory modules.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct Needs {
+    pub programs: bool,
+    pub memory: bool,
+    pub gpu: bool,
+    pub disk_programs: bool,
+    pub net_programs: bool,
+    pub modules: bool,
+    pub drives: bool,
+    pub adapters: bool,
+    pub wifi: bool,
+}
+
+impl Needs {
+    /// The Widgets page draws every kind of widget, in its editor and its Add dialog.
+    pub const ALL: Needs =
+        Needs { programs: true, memory: true, gpu: true, disk_programs: true, net_programs: true, modules: true, drives: true, adapters: true, wifi: true };
 }
 
 #[derive(Serialize, Clone)]
@@ -65,7 +91,10 @@ pub struct Sample {
     pub disks: Vec<DiskSample>,
     pub drives: Vec<disk::DriveSample>,
     pub gpu: Option<gpu::GpuSample>,
-    /// Extra data for the page open in the main window, absent from the history.
+    /// Energy the processor and the graphics card drew since Corelume started, in Wh.
+    pub energy_wh: f64,
+    pub battery: Option<power::Battery>,
+    /// Extra data for the page open in the main window and for the widgets, absent from the history.
     pub detail: Option<Detail>,
 }
 
@@ -128,6 +157,8 @@ pub struct Detail {
     pub gpu_programs: Option<Vec<GpuProc>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gpu_engines: Option<gpu_use::Engines>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wifi: Option<wifi::WifiState>,
 }
 
 /// A program's use of the graphics card, its instances added together like Task Manager's rows.
@@ -188,10 +219,15 @@ pub struct Sampler {
     drive_activity: Option<disk::Activity>,
     /// When the drives were last described, which disk numbers, and what they are.
     drive_info: Option<(Instant, Vec<u32>, Vec<disk::DriveInfo>)>,
-    /// Each process's disk bytes at the last tick on the Disks page.
+    /// Each process's disk bytes at the last read, and when that was.
     disk_bytes: HashMap<u32, (u64, u64)>,
-    /// Ticks in a row on the Overview, which reads programs every third one.
-    overview_ticks: u32,
+    disk_bytes_at: Instant,
+    /// What the Overview and the widgets asked for last, and the ticks since: the lists are read
+    /// on every third one, starting with the first.
+    needs: Needs,
+    slow_ticks: u32,
+    energy_wh: f64,
+    has_battery: bool,
     adapter_info: Option<(Instant, Vec<u64>, Vec<net::Details>)>,
     /// Wired adapter name → its fastest link in bit/s, kept in `links_file`.
     links: HashMap<String, u64>,
@@ -205,6 +241,7 @@ impl Sampler {
         sys.refresh_memory();
         let cores = topology::cores();
         let (admin, rated, temp_error) = Admin::open(&cores);
+        let has_battery = power::battery().is_some();
         let (gpu, gpu_name, vram_total, gpu_rated, gpu_error) = match gpu::Gpu::open() {
             Ok((g, name, vram, rated)) => (Some(g), Some(name), Some(vram), Some(rated), None),
             Err(e) => (None, None, None, None, Some(e)),
@@ -224,6 +261,9 @@ impl Sampler {
             gpu_rated,
             gpu_error,
             ram_total: sys.total_memory(),
+            started: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64),
+            booted: power::booted_ms(),
+            battery: has_battery,
         };
         let sampler = Self {
             sys,
@@ -242,7 +282,11 @@ impl Sampler {
             drive_activity: disk::Activity::new(),
             drive_info: None,
             disk_bytes: HashMap::new(),
-            overview_ticks: 0,
+            disk_bytes_at: Instant::now(),
+            needs: Needs::default(),
+            slow_ticks: 0,
+            energy_wh: 0.0,
+            has_battery,
             adapter_info: None,
             links: HashMap::new(),
             links_file: None,
@@ -270,8 +314,9 @@ impl Sampler {
         self.links[name]
     }
 
-    /// `page` is the page open in the main window ("" when it is closed); it decides the `detail`.
-    pub fn tick(&mut self, page: &str) -> Sample {
+    /// `page` is the page open in the main window ("" when it is closed) and `needs` what the
+    /// widgets show; they decide the `detail`.
+    pub fn tick(&mut self, page: &str, needs: Needs) -> Sample {
         self.sys.refresh_cpu_usage();
         self.sys.refresh_memory();
         let secs = self.at.elapsed().as_secs_f64().max(0.001);
@@ -331,43 +376,74 @@ impl Sampler {
         disks.sort_by(|a, b| a.mount.cmp(&b.mount));
         let drives = self.drive_activity.as_mut().map_or_else(Vec::new, disk::Activity::read);
 
-        let Answer { readings: r, disk: disk_now } = self.admin.read(page == "disks");
-        let detail = match page {
+        // Each page's verdict on the Overview needs its detail. Programs cost about 35 ms on a busy
+        // PC, so on the page that stays open for hours, as for the widgets, they are read every 3 s
+        // and the UI keeps the last ones. Drive health and adapter addresses change rarely: 60 s.
+        let needs = if page == "overview" { Needs { programs: true, memory: true, gpu: true, drives: true, adapters: true, ..needs } } else { needs };
+        if needs != self.needs {
+            (self.needs, self.slow_ticks) = (needs, 0);
+        }
+        let slow = needs != Needs::default() && {
+            self.slow_ticks = self.slow_ticks.wrapping_add(1);
+            self.slow_ticks % 3 == 1
+        };
+        let Answer { readings: r, disk: mut disk_now } = self.admin.read(page == "disks" || (needs.disk_programs && slow));
+        let mut detail = match page {
             "cpu" => Some(Detail { programs: Some(top(self.processes(), usize::MAX, |p| p.cpu)), ..Detail::default() }),
             "memory" => {
                 let (memory_programs, memory) = self.memory_detail();
                 Some(Detail { memory_programs, memory, modules: Some(self.modules.get_or_insert_with(memory::modules).clone()), ..Detail::default() })
             }
             "network" => Some(Detail { adapters: Some(net::details(&luids)), net_programs: Some(self.net_programs()), ..Detail::default() }),
-            "disks" => Some(Detail { drives: Some(self.drive_info(&drives)), disk_programs: self.disk_programs(secs, disk_now), ..Detail::default() }),
+            "disks" => Some(Detail { drives: Some(self.drive_info(&drives)), disk_programs: self.disk_programs(disk_now.take()), ..Detail::default() }),
             "gpu" => self.gpu_detail().map(|(procs, engines)| Detail { gpu_programs: Some(procs), gpu_engines: Some(engines), ..Detail::default() }),
-            "overview" => {
-                // Each page's verdict needs its detail. Drive health and adapter addresses change
-                // rarely: every 60 s. Programs cost about 35 ms on a busy PC, so on the page that
-                // stays open for hours they are read every 3 s and the UI keeps the last ones.
-                let mut d = Detail { drives: Some(self.drive_info(&drives)), adapters: Some(self.adapter_info(&luids)), ..Detail::default() };
-                self.overview_ticks = self.overview_ticks.wrapping_add(1);
-                if self.overview_ticks % 3 == 1 {
-                    d.programs = Some(top(self.processes(), usize::MAX, |p| p.cpu));
-                    (d.memory_programs, d.memory) = self.memory_detail();
-                    if let Some((procs, engines)) = self.gpu_detail() {
-                        (d.gpu_programs, d.gpu_engines) = (Some(procs), Some(engines));
-                    }
-                }
-                Some(d)
-            }
             _ => None,
         };
-        if page != "overview" {
-            self.overview_ticks = 0;
+        if needs != Needs::default() {
+            let d = detail.get_or_insert_with(Detail::default);
+            if needs.drives && d.drives.is_none() {
+                d.drives = Some(self.drive_info(&drives));
+            }
+            if needs.adapters && d.adapters.is_none() {
+                d.adapters = Some(self.adapter_info(&luids));
+            }
+            if needs.modules && d.modules.is_none() {
+                d.modules = Some(self.modules.get_or_insert_with(memory::modules).clone());
+            }
+            if slow {
+                if needs.programs && d.programs.is_none() {
+                    d.programs = Some(top(self.processes(), usize::MAX, |p| p.cpu));
+                }
+                if needs.memory && d.memory.is_none() {
+                    (d.memory_programs, d.memory) = self.memory_detail();
+                }
+                if needs.gpu
+                    && d.gpu_programs.is_none()
+                    && let Some((procs, engines)) = self.gpu_detail()
+                {
+                    (d.gpu_programs, d.gpu_engines) = (Some(procs), Some(engines));
+                }
+                if needs.net_programs && d.net_programs.is_none() {
+                    d.net_programs = Some(self.net_programs());
+                }
+                if needs.disk_programs && page != "disks" {
+                    d.disk_programs = self.disk_programs(disk_now.take());
+                }
+                if needs.wifi {
+                    d.wifi = Some(wifi::read());
+                }
+            }
         }
-        if page != "disks" {
-            // Rates need two ticks in a row on the page: start over when it opens again.
+        if page != "disks" && !needs.disk_programs {
+            // Rates need two reads in a row: start over when the page or a widget asks again.
             self.disk_bytes.clear();
         }
 
         let commit = memory::commit_and_cache();
         let (paging, page_file_pct, page_file_peak_pct) = self.paging.as_mut().map_or((None, None, None), memory::Paging::read);
+        let gpu = self.gpu.as_ref().and_then(gpu::Gpu::read);
+        let watts = r.power.unwrap_or(0.0) + gpu.as_ref().and_then(|g| g.power_w).unwrap_or(0.0);
+        self.energy_wh += watts as f64 * secs / 3600.0;
         Sample {
             cpu: self.sys.global_cpu_usage(),
             threads: self.sys.cpus().iter().map(|c| c.usage()).collect(),
@@ -394,7 +470,9 @@ impl Sampler {
             adapters,
             disks,
             drives,
-            gpu: self.gpu.as_ref().and_then(gpu::Gpu::read),
+            gpu,
+            energy_wh: self.energy_wh,
+            battery: if self.has_battery { power::battery() } else { None },
             detail,
         }
     }
@@ -467,11 +545,13 @@ impl Sampler {
         self.adapter_info.as_ref().map(|(_, _, list)| list.clone()).unwrap_or_default()
     }
 
-    /// Each program's drive reads and writes since the last tick, in bytes per second, all
+    /// Each program's drive reads and writes since the last read, in bytes per second, all
     /// drives together: Windows does not split them by drive. None without admin, and on the
-    /// first tick on the page, which only sets the starting point.
-    fn disk_programs(&mut self, secs: f64, now: Option<HashMap<u32, (u64, u64)>>) -> Option<Vec<IoProc>> {
+    /// first read, which only sets the starting point.
+    fn disk_programs(&mut self, now: Option<HashMap<u32, (u64, u64)>>) -> Option<Vec<IoProc>> {
         let now = now?;
+        let secs = self.disk_bytes_at.elapsed().as_secs_f64().max(0.001);
+        self.disk_bytes_at = Instant::now();
         let prev = std::mem::replace(&mut self.disk_bytes, now);
         if prev.is_empty() {
             return None;
@@ -581,9 +661,9 @@ mod tests {
     fn live_sources() {
         let (mut sampler, info) = Sampler::new().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(1500));
-        sampler.tick("memory");
+        sampler.tick("memory", Needs::default());
         std::thread::sleep(std::time::Duration::from_millis(1000));
-        let s = sampler.tick("memory");
+        let s = sampler.tick("memory", Needs::default());
         let kinds: String = info.cores.iter().map(|c| c.kind).collect();
         let clusters: Vec<u32> = info.cores.iter().map(|c| c.cluster).collect();
         println!("cpu {:?}, cores {kinds}, clusters {clusters:?}", info.cpu_name);
@@ -608,27 +688,27 @@ mod tests {
         println!("paging {:?} reads/s, page file {:?} % (peak {:?} %)", s.paging, s.page_file_pct, s.page_file_peak_pct);
         println!("modules {:?}", detail.modules.as_ref().map(|m| m.iter().map(|m| (&m.slot, &m.bank, m.speed, m.configured)).collect::<Vec<_>>()));
         println!("max turbo P {:?} E {:?} MHz, base {:?} MHz", info.cpu_max_mhz, info.cpu_e_max_mhz, info.cpu_base_mhz);
-        let programs = sampler.tick("cpu").detail.unwrap().programs.unwrap();
+        let programs = sampler.tick("cpu", Needs::default()).detail.unwrap().programs.unwrap();
         println!("{} programs, busiest {:?}", programs.len(), programs.iter().take(5).map(|p| (&p.name, p.count, p.cpu, p.ram >> 20)).collect::<Vec<_>>());
         if let Some(g) = &s.gpu {
             println!("gpu margin {:?} °C, pstate {:?}, rated {:?}", g.temp_margin, g.pstate, info.gpu_rated.as_ref().map(|r| (r.power_limit_min_w, r.power_limit_max_w)));
         }
-        sampler.tick("gpu");
+        sampler.tick("gpu", Needs::default());
         std::thread::sleep(std::time::Duration::from_millis(1000));
         let at = std::time::Instant::now();
-        let gd = sampler.tick("gpu").detail.unwrap();
+        let gd = sampler.tick("gpu", Needs::default()).detail.unwrap();
         println!("gpu page tick {:?}", at.elapsed());
         println!("gpu engines {:?}", gd.gpu_engines);
         let mut gp = gd.gpu_programs.unwrap();
         gp.sort_by_key(|p| std::cmp::Reverse(p.mem));
         println!("{} gpu programs: {:?}", gp.len(), gp.iter().take(6).map(|p| (&p.name, p.count, p.mem >> 20, p.engines.d3, p.engines.decode)).collect::<Vec<_>>());
-        let ov = sampler.tick("overview").detail.unwrap();
+        let ov = sampler.tick("overview", Needs::default()).detail.unwrap();
         println!("overview detail: {} programs, {} memory programs, {} gpu programs, engines {}, breakdown {}, {} drives, {} adapters",
             ov.programs.map_or(0, |p| p.len()), ov.memory_programs.map_or(0, |p| p.len()), ov.gpu_programs.map_or(0, |p| p.len()),
             ov.gpu_engines.is_some(), ov.memory.is_some(), ov.drives.map_or(0, |d| d.len()), ov.adapters.map_or(0, |a| a.len()));
-        let ov2 = sampler.tick("overview").detail.unwrap();
+        let ov2 = sampler.tick("overview", Needs::default()).detail.unwrap();
         println!("overview second tick: programs {}, drives {}", ov2.programs.is_some(), ov2.drives.is_some());
-        let nd = sampler.tick("network");
+        let nd = sampler.tick("network", Needs::default());
         let detail = nd.detail.unwrap();
         for a in detail.adapters.unwrap() {
             println!("adapter {:?} {:?} link {} ips {:?} gateways {:?} dns {:?} metric {}", a.name, a.description, a.link_bps, a.ips, a.gateways, a.dns, a.metric);
@@ -639,10 +719,10 @@ mod tests {
         let mut np = detail.net_programs.unwrap();
         np.sort_by_key(|p| std::cmp::Reverse(p.connections));
         println!("{} net programs: {:?}", np.len(), np.iter().take(8).map(|p| (&p.name, p.count, p.connections)).collect::<Vec<_>>());
-        sampler.tick("disks");
+        sampler.tick("disks", Needs::default());
         std::thread::sleep(std::time::Duration::from_millis(1000));
         let at = std::time::Instant::now();
-        let ds = sampler.tick("disks");
+        let ds = sampler.tick("disks", Needs::default());
         println!("disks page tick {:?}", at.elapsed());
         for d in &ds.drives {
             println!("drive {} {:?} active {:.1} % resp {:.2} ms r {} w {} q {}", d.disk, d.mounts, d.active, d.response_ms, d.read, d.write, d.queue);
@@ -658,6 +738,36 @@ mod tests {
         }
         assert!(!info.cores.is_empty());
         assert_eq!(s.threads.len(), info.cores.iter().map(|c| c.threads.len()).sum::<usize>());
+    }
+
+    #[test]
+    #[ignore = "reads this machine's sensors: cargo test widget_detail -- --ignored --nocapture"]
+    fn live_widget_detail() {
+        let (mut sampler, info) = Sampler::new().unwrap();
+        println!("started {} booted {:?} battery {} admin {}", info.started, info.booted, info.battery, info.admin);
+        for n in 0..5 {
+            std::thread::sleep(Duration::from_millis(1000));
+            let at = Instant::now();
+            let s = sampler.tick("", Needs::ALL);
+            let took = at.elapsed();
+            let d = s.detail.unwrap_or_default();
+            let len = |v: Option<usize>| v.map_or("-".to_string(), |n| n.to_string());
+            println!(
+                "tick {n} ({took:?}): programs {} memory {} gpu {} disk {} net {} modules {} drives {} adapters {} wifi {:?} energy {:.4} Wh battery {:?}",
+                len(d.programs.as_ref().map(Vec::len)),
+                len(d.memory_programs.as_ref().map(Vec::len)),
+                len(d.gpu_programs.as_ref().map(Vec::len)),
+                len(d.disk_programs.as_ref().map(Vec::len)),
+                len(d.net_programs.as_ref().map(Vec::len)),
+                len(d.modules.as_ref().map(Vec::len)),
+                len(d.drives.as_ref().map(Vec::len)),
+                len(d.adapters.as_ref().map(Vec::len)),
+                d.wifi,
+                s.energy_wh,
+                s.battery
+            );
+        }
+        assert!(sampler.tick("", Needs::default()).detail.is_none(), "no page and no widget: no detail");
     }
 
     #[test]
