@@ -33,15 +33,17 @@ const READINGS: [&str; 17] = [
 const WIDGETS_WINDOW: &str = "widgets";
 /// Widget kinds and the sizes each comes in (ui/app.js WIDGET_KINDS).
 const WIDGET_KINDS: [(&str, &[&str]); 6] =
-    [("card", &["m", "l"]), ("reading", &["s", "m"]), ("health", &["w"]), ("cores", &["l"]), ("drives", &["m", "l"]), ("gaming", &["w"])];
+    [("card", &["m", "l"]), ("reading", &["s", "m"]), ("health", &["w"]), ("cores", &["l"]), ("drives", &["m", "l", "a"]), ("gaming", &["w"])];
+/// Orders of the drives widget: fullest first (""), emptiest first, by letter (ui/app.js DRIVE_ORDERS).
+const DRIVE_ORDERS: [&str; 3] = ["", "emptiest", "name"];
 /// Logical pixels kept between the block and the screen edges.
 const SCREEN_MARGIN: f64 = 16.0;
 const THEMES: [&str; 3] = ["system", "light", "dark"];
 /// The block is `count` columns of medium widgets wide, or `count` rows of them high.
 const MAX_COUNT: u8 = 8;
 
-/// One desktop widget. `of` is the component of a card or the reading of a reading widget,
-/// empty for the other kinds.
+/// One desktop widget. `of` is the component of a card, the reading of a reading widget or the
+/// order of the drives, empty for the other kinds.
 #[derive(Serialize, Deserialize, Clone, Default, PartialEq, Debug)]
 #[serde(default)]
 struct Widget {
@@ -55,23 +57,24 @@ impl Widget {
         Self { kind: kind.into(), of: of.into(), size: size.into() }
     }
 
-    /// Every distinct widget once, the most a cleaned list holds: each kind's sizes, times the
-    /// components of a card or the readings of a reading.
+    /// What `of` may be for a kind.
+    fn choices(kind: &str) -> &'static [&'static str] {
+        match kind {
+            "card" => &COMPONENTS,
+            "reading" => &READINGS,
+            "drives" => &DRIVE_ORDERS,
+            _ => &[""],
+        }
+    }
+
+    /// Every distinct widget once, the most a cleaned list holds: each kind's sizes, times its choices.
     fn variants() -> usize {
-        WIDGET_KINDS
-            .iter()
-            .map(|(kind, sizes)| sizes.len() * if *kind == "card" { COMPONENTS.len() } else if *kind == "reading" { READINGS.len() } else { 1 })
-            .sum()
+        WIDGET_KINDS.iter().map(|(kind, sizes)| sizes.len() * Self::choices(kind).len()).sum()
     }
 
     fn is_known(&self) -> bool {
         let Some((_, sizes)) = WIDGET_KINDS.iter().find(|(kind, _)| *kind == self.kind) else { return false };
-        sizes.contains(&self.size.as_str())
-            && match self.kind.as_str() {
-                "card" => COMPONENTS.contains(&self.of.as_str()),
-                "reading" => READINGS.contains(&self.of.as_str()),
-                _ => self.of.is_empty(),
-            }
+        sizes.contains(&self.size.as_str()) && Self::choices(&self.kind).contains(&self.of.as_str())
     }
 }
 
@@ -812,28 +815,32 @@ mod tests {
             {"kind":"health","size":"w"},
             {"kind":"health","of":"cpu","size":"w"},
             {"kind":"drives","size":"l"},
+            {"kind":"drives","of":"name","size":"a"},
+            {"kind":"drives","of":"biggest","size":"m"},
             {"kind":"clock","size":"s"},
             {"size":"m"}
         ]}"#;
         let s = serde_json::from_str::<Settings>(json).unwrap().clean();
-        assert_eq!(s.widgets, [Widget::new("card", "gpu", "l"), Widget::new("reading", "net-up", "s"), Widget::new("health", "", "w"), Widget::new("drives", "", "l")]);
+        assert_eq!(
+            s.widgets,
+            [
+                Widget::new("card", "gpu", "l"),
+                Widget::new("reading", "net-up", "s"),
+                Widget::new("health", "", "w"),
+                Widget::new("drives", "", "l"),
+                Widget::new("drives", "name", "a")
+            ]
+        );
         assert_eq!(s.opacity, 40);
         let many = format!(r#"{{"widgets":[{}]}}"#, vec![r#"{"kind":"reading","of":"cpu-load","size":"s"}"#; 600].join(","));
         assert_eq!(serde_json::from_str::<Settings>(&many).unwrap().clean().widgets.len(), 1, "the same widget only once");
-        // One of every widget is allowed: all 49 stay.
+        // One of every widget is allowed: all 56 stay.
         let every: Vec<Widget> = WIDGET_KINDS
             .iter()
-            .flat_map(|(kind, sizes)| {
-                let of: Vec<&str> = match *kind {
-                    "card" => COMPONENTS.to_vec(),
-                    "reading" => READINGS.to_vec(),
-                    _ => vec![""],
-                };
-                sizes.iter().flat_map(move |size| of.clone().into_iter().map(move |of| Widget::new(kind, of, size)))
-            })
+            .flat_map(|(kind, sizes)| sizes.iter().flat_map(move |size| Widget::choices(kind).iter().map(move |of| Widget::new(kind, of, size))))
             .collect();
         assert_eq!(every.len(), Widget::variants());
-        assert_eq!(Widget::variants(), 49);
+        assert_eq!(Widget::variants(), 56);
         let all = Settings { widgets: every.clone(), ..Settings::default() }.clean();
         assert_eq!(all.widgets, every);
     }

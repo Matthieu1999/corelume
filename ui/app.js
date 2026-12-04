@@ -2076,19 +2076,27 @@ const WIDGET_KINDS = {
   reading: { name: 'reading', sizes: ['s', 'm'], hint: 'Any reading of the Overview and, medium, its last 2 minutes.' },
   health: { name: 'PC health', sizes: ['w'], hint: 'Every component on one line, and the one that needs a look.' },
   cores: { name: 'Cores', sizes: ['l'], hint: 'Each core, blue by load, with a warm mark when it is hot.' },
-  drives: { name: 'Drives', sizes: ['m', 'l'], hint: 'Free space on the fullest drives, to scale.' },
+  drives: { name: 'Drives', sizes: ['m', 'l', 'a'], hint: 'Free space on 2, up to 5 or all of your drives, to scale, in the order you choose.' },
   gaming: { name: 'Gaming', sizes: ['w'], hint: 'Whether the graphics card or one processor thread is at its limit.' },
 };
 const SPANS = { s: [1, 1], m: [2, 1], l: [2, 2], w: [4, 1] };
-const SIZE_NAMES = { s: 'Small', m: 'Medium', l: 'Large', w: 'Wide' };
+// The All size of the drives widget: medium wide, a unit higher for each few volumes. 51 px is
+// its padding, border and head (and a gap), 33 px a volume's row (.wd-drive and its gap).
+const volumeCount = () => last?.disks.length ?? 0;
+const spanOf = w => (w.size === 'a' ? [2, Math.max(1, Math.ceil((51 + 33 * volumeCount()) / (UNIT + GAP)))] : SPANS[w.size] || SPANS.m);
+const SIZE_NAMES = { s: 'Small', m: 'Medium', l: 'Large', w: 'Wide', a: 'All' };
 const BLURBS = { 'card-m': 'two figures', 'card-l': 'verdict and history', 'reading-s': 'one reading', 'reading-m': 'one reading and history',
-  'health-w': 'every component', 'cores-l': 'every core', 'drives-m': 'the 2 fullest', 'drives-l': 'up to 5', 'gaming-w': 'card or processor' };
+  'health-w': 'every component', 'cores-l': 'every core', 'drives-m': 'the 2 fullest', 'drives-l': 'up to 5', 'drives-a': 'every drive, grows to fit',
+  'gaming-w': 'card or processor' };
+// The drives widget's orders, as main.rs DRIVE_ORDERS: its `of`, the menu's words, the sort.
+const DRIVE_ORDERS = [['', 'Fullest first', (a, b) => usedOf(b) - usedOf(a)], ['emptiest', 'Emptiest first', (a, b) => usedOf(a) - usedOf(b)],
+  ['name', 'By letter', (a, b) => a.mount.localeCompare(b.mount, undefined, { numeric: true })]];
 // What the Add gallery offers under each tab, and the presets: [kind, of, size].
 const GALLERY = {
   cpu: [['card', 'cpu', 'm'], ['card', 'cpu', 'l'], ['reading', 'cpu-temp', 's'], ['reading', 'cpu-power', 'm'], ['cores', '', 'l']],
   gpu: [['card', 'gpu', 'm'], ['card', 'gpu', 'l'], ['reading', 'gpu-temp', 's'], ['reading', 'gpu-vram', 'm'], ['gaming', '', 'w']],
   memory: [['card', 'memory', 'm'], ['card', 'memory', 'l'], ['reading', 'mem-used', 's'], ['reading', 'mem-paging', 'm']],
-  disks: [['card', 'disks', 'm'], ['card', 'disks', 'l'], ['drives', '', 'm'], ['drives', '', 'l'], ['reading', 'disk-free', 's'], ['reading', 'disk-read', 'm']],
+  disks: [['card', 'disks', 'm'], ['card', 'disks', 'l'], ['drives', '', 'm'], ['drives', '', 'l'], ['drives', '', 'a'], ['reading', 'disk-free', 's'], ['reading', 'disk-read', 'm']],
   network: [['card', 'network', 'm'], ['card', 'network', 'l'], ['reading', 'net-down', 's'], ['reading', 'net-up', 'm']],
   several: [['health', '', 'w'], ['gaming', '', 'w']],
 };
@@ -2146,7 +2154,7 @@ function widgetName(w, readings) {
 function packWidgets(list, layout, count, align) {
   const rowsFirst = layout === 'rows';
   const spans = list.map(w => {
-    const [wide, high] = SPANS[w.size] || SPANS.m;
+    const [wide, high] = spanOf(w);
     return rowsFirst ? [high, wide] : [wide, high];
   });
   const cols = Math.max(...spans.map(([w]) => w), rowsFirst ? count : 2 * count);
@@ -2345,12 +2353,16 @@ function makeWidget(w) {
   } else if (w.kind === 'drives') {
     const spec = el('span'), list = el('div', 'wd-drives'), note = el('span', 'ov-note end'), strip = marks(60);
     head.append(icon, el('b', null, 'Disks'), spec);
-    // Large adds how busy the busiest drive is, and its last 2 minutes.
+    // Large adds how busy the busiest drive is, and its last 2 minutes. All grows with the
+    // volumes; the block is laid out again when their number changes.
     root.append(...(w.size === 'l' ? [head, list, note, strip] : [head, list]));
+    if (w.size === 'a') root.style.height = units(spanOf(w)[1]) + 'px';
+    const order = (DRIVE_ORDERS.find(([id]) => id === w.of) || DRIVE_ORDERS[0])[2];
     update = ({ s, byId }) => {
-      const vols = [...s.disks].sort((a, b) => usedOf(b) - usedOf(a));
-      const shown = vols.slice(0, w.size === 'l' ? 5 : 2);
-      const worst = shown.length ? usedOf(shown[0]) : 0;
+      const vols = [...s.disks].sort(order);
+      const shown = w.size === 'a' ? vols : vols.slice(0, w.size === 'l' ? 5 : 2);
+      // The fullest of all, shown or not: an order must not hide a drive running out of room.
+      const worst = Math.max(0, ...vols.map(usedOf));
       tone(worst >= 0.97 ? 'heat' : worst >= 0.9 ? 'full' : '');
       list.replaceChildren(...shown.map(v => {
         const used = usedOf(v), row = el('div', 'wd-drive'), lineEl = el('div', 'wd-drive-line'), f = figure('x');
@@ -2416,8 +2428,10 @@ const desk = { key: null, items: [], size: [0, 0], boxes: [] };
 
 // Rebuilds the block when the widgets or their arrangement change, then asks Corelume to put
 // the window on its screen and spot, which may have changed on their own.
+const deskKey = () => JSON.stringify([settings.widgets, settings.layout, settings.count, settings.align, volumeCount()]);
+
 function layDesktop() {
-  const key = JSON.stringify([settings.widgets, settings.layout, settings.count, settings.align]);
+  const key = deskKey();
   if (key !== desk.key) {
     desk.key = key;
     Object.assign(desk, layBlock($('desktop-block'), settings.widgets));
@@ -2434,6 +2448,8 @@ function layDesktop() {
 }
 
 function renderDesktop(s) {
+  // A volume came or went: lay out again, which renders.
+  if (deskKey() !== desk.key) return layDesktop();
   const ctx = widgetContext(s);
   for (const node of desk.items) node.update(ctx);
 }
@@ -2463,7 +2479,7 @@ const currentScreen = () => wpView.screens.find(x => x.name === settings.screen)
 function buildWidgetsPage(ctx) {
   const list = settings.widgets;
   const key = JSON.stringify([list, settings.layout, settings.count, settings.align, settings.show_widgets, settings.screen, settings.row, settings.col, settings.free_spot,
-    !!wpView.undo, wpView.screens.length]);
+    !!wpView.undo, wpView.screens.length, volumeCount()]);
   // Not under a drag: it would take the widget from under the pointer. The drop rebuilds.
   if (key === wpView.key || wpView.dragging) return;
   wpView.key = key;
@@ -2655,7 +2671,7 @@ function dragWidget(e, node, i) {
 }
 
 // The menu of widget i, under its buttons (above them near the bottom of the window): its
-// size, what a card or a reading shows, and Remove.
+// size, what a card or a reading shows, the order of the drives, and Remove.
 function openWidgetMenu(i) {
   const menu = $('wp-menu'), w = settings.widgets[i], node = wpView.editor[i];
   if (!w || !node) {
@@ -2679,8 +2695,12 @@ function openWidgetMenu(i) {
     return label;
   }));
   const box = $('wp-of');
-  $('wp-of-row').hidden = !['card', 'reading'].includes(w.kind);
-  if (w.kind === 'card') {
+  $('wp-of-row').hidden = !['card', 'reading', 'drives'].includes(w.kind);
+  text('wp-of-name', w.kind === 'drives' ? 'Order' : 'Shows');
+  box.setAttribute('aria-label', w.kind === 'drives' ? 'Order of the drives' : 'What it shows');
+  if (w.kind === 'drives') {
+    box.replaceChildren(...DRIVE_ORDERS.map(([id, name]) => Object.assign(el('option', null, name + (taken(id, w.size) ? ' (added)' : '')), { value: id, disabled: taken(id, w.size) })));
+  } else if (w.kind === 'card') {
     box.replaceChildren(...COMPONENTS.map(([id, name]) => Object.assign(el('option', null, name + (taken(id, w.size) ? ' (added)' : '')), { value: id, disabled: taken(id, w.size) })));
   } else if (w.kind === 'reading') {
     box.replaceChildren(...COMPONENTS.map(([id, name]) => {
@@ -2706,7 +2726,7 @@ function buildGallery(ctx) {
     wpView.galleryKey = null;
     return;
   }
-  const n = settings.widgets.length, key = JSON.stringify([wpView.comp, wpView.added, settings.widgets]);
+  const n = settings.widgets.length, key = JSON.stringify([wpView.comp, wpView.added, settings.widgets, volumeCount()]);
   if (key === wpView.galleryKey) return;
   wpView.galleryKey = key;
   $('wp-tabs').replaceChildren(...[...COMPONENTS, ['several', 'Several']].map(([id, name]) => {
