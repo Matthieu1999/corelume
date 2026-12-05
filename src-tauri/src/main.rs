@@ -523,6 +523,15 @@ async fn check_update() -> Result<Option<String>, String> {
     tauri::async_runtime::spawn_blocking(update::latest).await.map_err(|e| e.to_string())?
 }
 
+/// The OliMatthDev Discord server, where new versions are announced.
+const DISCORD: &str = "https://discord.gg/UGNhaHZfGu";
+
+/// Opens the Discord server's invite in the default browser.
+#[tauri::command]
+fn open_discord() -> Result<(), String> {
+    if update::open(DISCORD) { Ok(()) } else { Err("cannot open the browser".into()) }
+}
+
 /// Starts the latest installer, then quits so the installer can replace Corelume. What runs is
 /// asked from GitHub again here, never taken from the page.
 #[tauri::command]
@@ -820,6 +829,7 @@ fn main() {
             set_autostart,
             check_update,
             install_update,
+            open_discord,
             list_screens,
             place_widgets,
             unlock_widgets,

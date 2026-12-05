@@ -3808,6 +3808,7 @@ async function boot() {
       await tauri.event.listen('navigate', e => { location.hash = e.payload; });
       setupAutostart();
       setupUpdates();
+      $('discord-button').addEventListener('click', () => invoke('open_discord').catch(e => console.error(e)));
     }
     const history = await invoke('get_history');
     history.forEach(recordAll);
