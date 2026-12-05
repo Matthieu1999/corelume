@@ -84,6 +84,12 @@ Or by hand:
 
 Either way, it replaces the old version and keeps your settings.
 
+## Discord
+
+New versions of Corelume are announced on the [OliMatthDev Discord server](https://discord.gg/UGNhaHZfGu).
+Pick Corelume in **Channels & Roles** to be pinged when one comes out. Bugs and ideas go in
+Corelume's **feedback** forum there.
+
 ## Resource use
 
 Measured with version 1.0.0. Since 1.1.0, the Overview also reads the running programs every
