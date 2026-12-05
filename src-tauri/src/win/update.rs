@@ -134,19 +134,20 @@ fn run_checked(bytes: &[u8], signature: &[u8]) -> Result<(), String> {
         let _ = std::fs::remove_file(&path);
         return Err(e);
     }
-    let started = open(&path);
+    let started = if open(&path) { Ok(()) } else { Err("cannot start the installer".into()) };
     drop(lock);
     started
 }
 
-/// Starts the installer with its usual wizard: elevated already, or through the UAC prompt.
-fn open(path: &Path) -> Result<(), String> {
-    let (verb, file) = (wide("open"), wide(path));
+/// Opens a file or a URL with its default program: the installer with its usual wizard (elevated
+/// already, or through the UAC prompt), a URL in the default browser. False if it did not start.
+pub fn open(target: impl AsRef<std::ffi::OsStr>) -> bool {
+    let (verb, file) = (wide("open"), wide(target));
     let result = unsafe {
         ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL)
     };
     // ShellExecute reports success with a value above 32.
-    if result as isize > 32 { Ok(()) } else { Err("cannot start the installer".into()) }
+    result as isize > 32
 }
 
 fn parse(json: &Value) -> Result<Release, String> {
