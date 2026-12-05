@@ -1,0 +1,45 @@
+# Posts a release in this tool's #releases channel on the OliMatthDev Discord
+# server, and pings the role of the members who follow the tool. It runs when
+# a release is published (scripts/release.ps1 publishes them), and on demand
+# (Actions > Announce > Run workflow) for the latest release.
+# The setup script of the server stores the channel's webhook URL as the
+# DISCORD_WEBHOOK_URL secret and the role's ID as the DISCORD_ROLE_ID variable.
+name: Announce
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+# No job gets any right it does not ask for below.
+permissions: {}
+
+jobs:
+  discord:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Post to Discord
+        # bash, not the default shell, so that a failure anywhere in the pipe fails the step.
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+          WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          ROLE: ${{ vars.DISCORD_ROLE_ID }}
+        # Only the notes before "## Install": the rest is for the release page.
+        # Lines wrapped inside a list item are joined, as GitHub shows them.
+        run: |
+          gh release view ${TAG:+"$TAG"} --repo "$GITHUB_REPOSITORY" --json name,url,body |
+            jq --arg role "$ROLE" '{
+              content: "<@&\($role)> **\(.name)** is out",
+              allowed_mentions: {roles: [$role]},
+              embeds: [{
+                title: .name,
+                url: .url,
+                description: (.body | split("\n## ")[0] | gsub("\r?\n +(?![-*+] |\\d+[.)] | )"; " ") | .[:4000])
+              }]
+            }' |
+            curl --silent --show-error --fail-with-body --header 'Content-Type: application/json' --data @- "$WEBHOOK"
